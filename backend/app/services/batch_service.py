@@ -251,6 +251,18 @@ class BatchService:
                 }
             )
 
+        failed_tids = {
+            str(e.get("transaction_id"))
+            for e in errors
+            if e.get("transaction_id")
+        }
+        total_uploaded_tx = len(
+            set(grouped.keys()) | failed_tids
+        )
+        valid_tx = sum(1 for t in transactions_preview if t["transaction_id"] not in failed_tids)
+        failed_tx = total_uploaded_tx - valid_tx if total_uploaded_tx >= valid_tx else len(failed_tids)
+        oor_tx = sum(1 for t in transactions_preview if t["out_of_range"])
+
         ready = len(errors) == 0 and len(transactions_preview) > 0
         digest = compute_preview_digest("clustering", algorithms, canonical_rows)
         return {
@@ -260,6 +272,10 @@ class BatchService:
             "summary": {
                 "total_rows": int(len(df)),
                 "total_transactions": len(transactions_preview),
+                "total_uploaded_transactions": total_uploaded_tx if total_uploaded_tx > 0 else len(transactions_preview),
+                "valid_transactions": valid_tx if ready else max(0, total_uploaded_tx - max(len(failed_tids), 1 if errors else 0)),
+                "failed_transactions": len(failed_tids) if failed_tids else (1 if errors and not transactions_preview else len(errors)),
+                "out_of_range_count": oor_tx,
                 "error_count": len(errors),
                 "warning_count": len(warnings),
             },
@@ -305,7 +321,11 @@ class BatchService:
 
         results: list[dict[str, Any]] = []
         distribution: dict[str, dict[str, int]] = {aid: {} for aid in algorithms}
+        algo_cluster_stats: dict[str, dict[int, dict[str, Any]]] = {aid: {} for aid in algorithms}
         warnings_all: list[dict[str, str]] = []
+        succeeded_count = 0
+        failed_count = 0
+        oor_count = 0
 
         for tid, info in grouped.items():
             pred, w = self.clustering_service.predict(
@@ -317,27 +337,90 @@ class BatchService:
                 },
             )
             warnings_all.extend([{**item, "transaction_id": tid} for item in w])
+            is_oor = info["jumlah_item"] > self.clustering_service.train_item_max
+            if is_oor:
+                oor_count += 1
             row_out: dict[str, Any] = {
                 "transaction_id": tid,
                 "jumlah_item": info["jumlah_item"],
                 "jam_transaksi": info["jam_decimal"],
                 "jam_display": format_decimal_hour(info["jam_decimal"]),
-                "out_of_range": info["jumlah_item"] > self.clustering_service.train_item_max,
+                "out_of_range": is_oor,
                 "predictions": {},
             }
+            any_ready = False
             for aid in algorithms:
                 res = pred["results"].get(aid, {})
                 row_out["predictions"][aid] = res
                 if res.get("status") == "ready":
+                    any_ready = True
                     lbl = res["cluster_label"]
                     distribution[aid][lbl] = distribution[aid].get(lbl, 0) + 1
+                    cid = int(res["cluster_id"])
+                    if cid not in algo_cluster_stats[aid]:
+                        prof = res.get("profile_summary") or {}
+                        algo_cluster_stats[aid][cid] = {
+                            "cluster_id": cid,
+                            "cluster_label": lbl,
+                            "display_label": res.get("display_label") or lbl,
+                            "count": 0,
+                            "characteristics": res.get("characteristics"),
+                            "business_opportunity": res.get("business_opportunity"),
+                            "mean_jumlah_item": prof.get("mean_jumlah_item"),
+                            "mean_jam_display": prof.get("mean_jam_display"),
+                        }
+                    algo_cluster_stats[aid][cid]["count"] += 1
+            if any_ready:
+                succeeded_count += 1
+            else:
+                failed_count += 1
             results.append(row_out)
+
+        total_tx = len(results)
+        by_algorithm: dict[str, Any] = {}
+        for aid in algorithms:
+            dist_items = sorted(
+                algo_cluster_stats[aid].values(),
+                key=lambda item: (-item["count"], item["cluster_id"]),
+            )
+            for item in dist_items:
+                item["share"] = (item["count"] / total_tx) if total_tx > 0 else 0.0
+                item["percentage"] = round(item["share"] * 100.0, 1)
+
+            if dist_items and total_tx > 0:
+                top = dist_items[0]
+                pct_str = f"{top['percentage']:.1f}".replace(".", ",")
+                top_finding = (
+                    f"Sebanyak {pct_str}% transaksi yang dianalisis ({top['count']} dari {total_tx} transaksi) "
+                    f"termasuk kelompok {top['display_label']}."
+                )
+                opportunity = (
+                    top.get("business_opportunity")
+                    or f"Fokuskan evaluasi strategi produk dan jadwal pada kelompok {top['display_label']}."
+                )
+            else:
+                top_finding = "Belum ada transaksi yang berhasil dikelompokkan."
+                opportunity = "Periksa kembali format file penjualan yang diunggah."
+
+            by_algorithm[aid] = {
+                "cluster_count": len(dist_items),
+                "distribution": dist_items,
+                "top_finding": top_finding,
+                "opportunity": opportunity,
+            }
 
         return {
             "preview_digest": preview["preview_digest"],
             "algorithms": algorithms,
-            "total_transactions": len(results),
+            "total_transactions": total_tx,
+            "summary": {
+                "total_uploaded_transactions": total_tx,
+                "succeeded": succeeded_count,
+                "failed": failed_count,
+                "out_of_range_count": oor_count,
+            },
             "distribution": distribution,
+            "by_algorithm": by_algorithm,
             "results": results,
             "warnings": warnings_all[:100],
         }

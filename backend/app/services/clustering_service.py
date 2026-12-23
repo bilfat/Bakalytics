@@ -104,6 +104,7 @@ class KMeansAdapter:
         self.model = None
         self.features: list[str] = list(config.get("features", []))
         self.cluster_labels: dict[int, str] = {}
+        self.display_labels: dict[int, str] = {}
         self.profiles: list[dict[str, Any]] = []
         self._load()
 
@@ -127,6 +128,9 @@ class KMeansAdapter:
             self.cluster_labels = {
                 int(k): str(v) for k, v in self.config.get("cluster_labels", {}).items()
             }
+            self.display_labels = {
+                int(k): str(v) for k, v in self.config.get("display_labels", {}).items()
+            }
             self.profiles = list(self.config.get("profiles", []))
             self.status = "ready"
         except Exception as exc:
@@ -148,11 +152,20 @@ class KMeansAdapter:
         dists = np.linalg.norm(centers - x_scaled[0], axis=1)
         label = self.cluster_labels.get(cid, f"Cluster {cid}")
         profile = next((p for p in self.profiles if int(p["cluster_id"]) == cid), None)
+        display_label = (
+            self.display_labels.get(cid)
+            or (profile.get("display_label") if profile else None)
+            or label
+        )
         return {
             "algorithm": self.algorithm,
             "status": "ready",
             "cluster_id": cid,
             "cluster_label": label,
+            "display_label": display_label,
+            "characteristics": profile.get("characteristics") if profile else None,
+            "business_opportunity": profile.get("business_opportunity") if profile else None,
+            "meaning": profile.get("meaning") if profile else None,
             "distance_to_centroid": float(dists[cid]),
             "scaled_features": {
                 f: float(x_scaled[0, i]) for i, f in enumerate(self.features)
@@ -175,6 +188,7 @@ class AgglomerativeAdapter:
         self.reference_labels: np.ndarray | None = None
         self.features: list[str] = list(config.get("features", []))
         self.cluster_labels: dict[int, str] = {}
+        self.display_labels: dict[int, str] = {}
         self.profiles: list[dict[str, Any]] = []
         self._load()
 
@@ -212,6 +226,9 @@ class AgglomerativeAdapter:
             self.cluster_labels = {
                 int(k): str(v) for k, v in self.config.get("cluster_labels", {}).items()
             }
+            self.display_labels = {
+                int(k): str(v) for k, v in self.config.get("display_labels", {}).items()
+            }
             self.profiles = list(self.config.get("profiles", []))
             self.status = "ready"
         except Exception as exc:
@@ -233,11 +250,20 @@ class AgglomerativeAdapter:
         cid = int(self.reference_labels[idx])
         label = self.cluster_labels.get(cid, f"Cluster {cid}")
         profile = next((p for p in self.profiles if int(p["cluster_id"]) == cid), None)
+        display_label = (
+            self.display_labels.get(cid)
+            or (profile.get("display_label") if profile else None)
+            or label
+        )
         return {
             "algorithm": self.algorithm,
             "status": "ready",
             "cluster_id": cid,
             "cluster_label": label,
+            "display_label": display_label,
+            "characteristics": profile.get("characteristics") if profile else None,
+            "business_opportunity": profile.get("business_opportunity") if profile else None,
+            "meaning": profile.get("meaning") if profile else None,
             "nearest_distance": float(distances[idx]),
             "nearest_reference_index": idx,
             "scaled_features": {
@@ -374,6 +400,69 @@ class ClusteringService:
             warnings,
         )
 
+    def _build_comparison(self, results: dict[str, Any]) -> dict[str, Any] | None:
+        """Compare actual cluster characteristics when both K-Means and AH are ready."""
+        km = results.get("kmeans")
+        ah = results.get("agglomerative")
+        if not km or not ah or km.get("status") != "ready" or ah.get("status") != "ready":
+            return None
+        km_prof = km.get("profile_summary") or {}
+        ah_prof = ah.get("profile_summary") or {}
+        km_items = float(km_prof.get("mean_jumlah_item") or 0.0)
+        ah_items = float(ah_prof.get("mean_jumlah_item") or 0.0)
+        km_time = float(km_prof.get("mean_jam_transaksi") or 0.0)
+        ah_time = float(ah_prof.get("mean_jam_transaksi") or 0.0)
+        km_time_disp = str(km_prof.get("mean_jam_display") or format_decimal_hour(km_time))
+        ah_time_disp = str(ah_prof.get("mean_jam_display") or format_decimal_hour(ah_time))
+        item_diff = abs(km_items - ah_items)
+        time_diff_min = abs(km_time - ah_time) * 60.0
+
+        same_item_profile = item_diff <= 0.5
+        same_time_profile = time_diff_min <= 75.0
+        if same_item_profile and same_time_profile:
+            alignment = "serupa"
+            summary = (
+                f"Kedua metode memetakan transaksi Anda ke kelompok dengan profil yang serupa: "
+                f"K-Means menempatkannya pada kelompok dengan rata-rata {km_items:.2f} produk sekitar pukul {km_time_disp}, "
+                f"sedangkan Agglomerative Hierarchical pada rata-rata {ah_items:.2f} produk sekitar pukul {ah_time_disp}."
+            )
+        elif same_item_profile or same_time_profile:
+            alignment = "sebagian_serupa"
+            shift_note = (
+                f"rata-rata jumlah produknya berdekatan ({km_items:.2f} vs {ah_items:.2f} produk), namun pusat jam kelompok bergeser ({km_time_disp} vs {ah_time_disp})"
+                if same_item_profile
+                else f"pusat jam pembeliannya berdekatan ({km_time_disp} vs {ah_time_disp}), namun rata-rata jumlah produk kelompoknya berbeda ({km_items:.2f} vs {ah_items:.2f} produk)"
+            )
+            summary = (
+                f"Hasil kedua metode menunjukkan kesamaan sebagian karena {shift_note}. "
+                f"Perbedaan dapat terjadi karena masing-masing algoritma membentuk batas kelompok dengan pendekatan yang berbeda."
+            )
+        else:
+            alignment = "berbeda"
+            summary = (
+                f"Karakteristik kelompok hasil kedua metode berbeda: kelompok K-Means memiliki rata-rata {km_items:.2f} produk pukul {km_time_disp}, "
+                f"sedangkan kelompok Agglomerative Hierarchical memiliki rata-rata {ah_items:.2f} produk pukul {ah_time_disp}. "
+                f"Perbedaan ini wajar terjadi karena masing-masing algoritma menggunakan pendekatan pengelompokan yang berbeda."
+            )
+
+        return {
+            "alignment": alignment,
+            "same_display_label": km.get("display_label") == ah.get("display_label"),
+            "item_mean_diff": round(item_diff, 2),
+            "time_mean_diff_minutes": round(time_diff_min, 1),
+            "kmeans_summary": {
+                "display_label": km.get("display_label"),
+                "mean_jumlah_item": round(km_items, 2),
+                "mean_jam_display": km_time_disp,
+            },
+            "agglomerative_summary": {
+                "display_label": ah.get("display_label"),
+                "mean_jumlah_item": round(ah_items, 2),
+                "mean_jam_display": ah_time_disp,
+            },
+            "summary": summary,
+        }
+
     def predict(self, algorithms: list[str], payload: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
         features, mode, warnings = self.extract_features_from_payload(payload)
         results: dict[str, Any] = {}
@@ -396,6 +485,7 @@ class ClusteringService:
                     "jam_display": format_decimal_hour(features["jam_transaksi"]),
                 },
                 "results": results,
+                "comparison": self._build_comparison(results),
             },
             warnings,
         )

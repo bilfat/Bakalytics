@@ -101,6 +101,11 @@
           "1": "Sore item sedikit",
           "2": "Siang item banyak"
         },
+        "display_labels": {
+          "0": "Pembelian Pagi Hari",
+          "1": "Pembelian Sore Hari",
+          "2": "Pembelian Lebih Banyak di Siang Hari"
+        },
         "label_correction_note": "Terbukti oleh KMeans.ipynb Cell 56: Cluster 0 = pagi item sedikit (1,63 item, 10:45), Cluster 1 = sore item sedikit (1,65 item, 15:02), Cluster 2 = siang/banyak item (4,15 item, 13:02). Indeks 1 dan 2 di model/kmeans_models/metadata.json tertukar dan dikoreksi di config backend tanpa mengubah file asli.",
         "params": {
           "algorithm": "lloyd",
@@ -231,7 +236,11 @@
             "label": "Pagi item sedikit",
             "mean_jam_display": "10:45",
             "stats_summary": "Rata-rata 1,63 item (1,55 jenis unik), sekitar pukul 10:45, akhir pekan 33,4%,",
-            "label_source": "audit_corrected_mapping"
+            "label_source": "audit_corrected_mapping",
+            "display_label": "Pembelian Pagi Hari",
+            "characteristics": "Kelompok transaksi ini didominasi pembelian dengan jumlah produk relatif rendah pada pagi hari (80,6% terjadi di pagi hari, rata-rata 1,63 produk sekitar pukul 10:45).",
+            "business_opportunity": "Pertimbangkan menguji paket sarapan atau penawaran produk pendamping untuk meningkatkan jumlah pembelian.",
+            "meaning": "Waktu pembelian dan jumlah produk pada transaksi ini menyerupai karakteristik kelompok pembelian pagi hari dari data historis The Bread Basket."
           },
           {
             "cluster_id": 1,
@@ -282,7 +291,11 @@
             "label": "Sore item sedikit",
             "mean_jam_display": "15:03",
             "stats_summary": "Rata-rata 1,65 item (1,59 jenis unik), sekitar pukul 15:03, akhir pekan 32,5%,",
-            "label_source": "audit_corrected_mapping"
+            "label_source": "audit_corrected_mapping",
+            "display_label": "Pembelian Sore Hari",
+            "characteristics": "Transaksi dalam kelompok ini cenderung terjadi pada sore hari dengan jumlah pembelian relatif rendah (92,4% di siang–sore, rata-rata 1,65 produk sekitar pukul 15:03).",
+            "business_opportunity": "Pertimbangkan penawaran camilan atau paket minuman sore hari untuk mendorong pembelian tambahan.",
+            "meaning": "Waktu pembelian dan jumlah produk pada transaksi ini menyerupai karakteristik kelompok pembelian sore hari yang umumnya membeli 1–2 produk."
           },
           {
             "cluster_id": 2,
@@ -343,7 +356,11 @@
             "label": "Siang item banyak",
             "mean_jam_display": "13:02",
             "stats_summary": "Rata-rata 4,15 item (3,62 jenis unik), sekitar pukul 13:02, akhir pekan 42,8%,",
-            "label_source": "audit_corrected_mapping"
+            "label_source": "audit_corrected_mapping",
+            "display_label": "Pembelian Lebih Banyak di Siang Hari",
+            "characteristics": "Kelompok transaksi ini memiliki rata-rata jumlah produk yang lebih tinggi dibandingkan dua kelompok lainnya (rata-rata 4,15 produk sekitar pukul 13:02, dengan 42,8% terjadi di akhir pekan).",
+            "business_opportunity": "Pertimbangkan menguji paket pembelian beberapa produk sekaligus serta mempersiapkan ketersediaan produk pada periode tersebut.",
+            "meaning": "Jumlah produk yang dibeli lebih banyak daripada rata-rata transaksi harian dan menyerupai pola pembelian besar di sekitar jam makan siang atau akhir pekan."
           }
         ]
       },
@@ -363,6 +380,11 @@
           "0": "Cluster 0",
           "1": "Cluster 1",
           "2": "Cluster 2"
+        },
+        "display_labels": {
+          "0": "Pembelian Lebih Banyak di Siang Hari",
+          "1": "Pembelian Ringan Siang–Sore Hari",
+          "2": "Pembelian Ringan Pagi Hari"
         },
         "label_correction_note": "Nama cluster dipertahankan sesuai ID asli model (Cluster 0, Cluster 1, Cluster 2) dengan interpretasi karakteristik statistik dari HAC.ipynb Cell 53–57.",
         "params": {
@@ -542,7 +564,11 @@
             "label": "Cluster 0",
             "mean_jam_display": "12:15",
             "stats_summary": "Rata-rata 4,09 item (3,56 jenis unik), sekitar pukul 12:15, akhir pekan 43,2%,",
-            "label_source": "model_original_id"
+            "label_source": "model_original_id",
+            "display_label": "Pembelian Lebih Banyak di Siang Hari",
+            "characteristics": "Kelompok ini mencakup transaksi berjumlah produk banyak menjelang hingga siang hari (rata-rata 4,09 produk sekitar pukul 12:15, dengan porsi akhir pekan tertinggi sebesar 43,2%).",
+            "business_opportunity": "Pertimbangkan paket keluarga atau bundling beberapa roti sekaligus dan pastikan stok produk favorit cukup menjelang siang serta akhir pekan.",
+            "meaning": "Transaksi ini paling dekat dengan pola historis pembelian berukuran besar (3–11 produk) yang sering terjadi menjelang siang hari."
           },
           {
             "cluster_id": 1,
@@ -594,7 +620,11 @@
             "label": "Cluster 1",
             "mean_jam_display": "14:14",
             "stats_summary": "Rata-rata 1,72 item (1,64 jenis unik), sekitar pukul 14:14, akhir pekan 33,5%,",
-            "label_source": "model_original_id"
+            "label_source": "model_original_id",
+            "display_label": "Pembelian Ringan Siang–Sore Hari",
+            "characteristics": "Kelompok terbesar ini didominasi pembelian ringan pada siang hingga sore hari (rata-rata 1,72 produk sekitar pukul 14:14, hampir seluruhnya di siang–sore hari).",
+            "business_opportunity": "Cocok untuk uji coba promo minuman dan roti ringan siang–sore hari guna menambah jumlah item per struk.",
+            "meaning": "Transaksi ini menyerupai mayoritas pembelian ringan siang–sore hari pada data historis The Bread Basket (rata-rata 1–2 produk)."
           },
           {
             "cluster_id": 2,
@@ -646,7 +676,11 @@
             "label": "Cluster 2",
             "mean_jam_display": "10:13",
             "stats_summary": "Rata-rata 1,45 item (1,40 jenis unik), sekitar pukul 10:13, akhir pekan 31,6%,",
-            "label_source": "model_original_id"
+            "label_source": "model_original_id",
+            "display_label": "Pembelian Ringan Pagi Hari",
+            "characteristics": "Seluruh transaksi dalam kelompok ini terjadi pada pagi hari dengan keranjang kecil (100% pagi hari, rata-rata 1,45 produk sekitar pukul 10:13).",
+            "business_opportunity": "Pertimbangkan penawaran kombo kopi dan roti pagi hari yang cepat disiapkan untuk pelanggan pagi.",
+            "meaning": "Transaksi ini paling mirip dengan pola pembelian cepat pagi hari yang umumnya hanya membeli satu hingga dua produk."
           }
         ]
       }

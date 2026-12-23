@@ -128,8 +128,28 @@ def test_clustering_labels_consistency_and_out_of_range(client):
     profs = profiles.get_json()["data"]["algorithms"]
     km_labels = {p["cluster_id"]: p["label"] for p in profs["kmeans"]["profiles"]}
     assert km_labels == {0: "Pagi item sedikit", 1: "Sore item sedikit", 2: "Siang item banyak"}
+    km_display = {p["cluster_id"]: p["display_label"] for p in profs["kmeans"]["profiles"]}
+    assert km_display == {
+        0: "Pembelian Pagi Hari",
+        1: "Pembelian Sore Hari",
+        2: "Pembelian Lebih Banyak di Siang Hari",
+    }
     ah_labels = {p["cluster_id"]: p["label"] for p in profs["agglomerative"]["profiles"]}
     assert ah_labels == {0: "Cluster 0", 1: "Cluster 1", 2: "Cluster 2"}
+    ah_display = {p["cluster_id"]: p["display_label"] for p in profs["agglomerative"]["profiles"]}
+    assert ah_display == {
+        0: "Pembelian Lebih Banyak di Siang Hari",
+        1: "Pembelian Ringan Siang–Sore Hari",
+        2: "Pembelian Ringan Pagi Hari",
+    }
+    # Each cluster must have distinct characteristics, business_opportunity, and meaning
+    for aid in ("kmeans", "agglomerative"):
+        chars = [p.get("characteristics") for p in profs[aid]["profiles"]]
+        opps = [p.get("business_opportunity") for p in profs[aid]["profiles"]]
+        meanings = [p.get("meaning") for p in profs[aid]["profiles"]]
+        assert all(chars) and len(set(chars)) == 3
+        assert all(opps) and len(set(opps)) == 3
+        assert all(meanings) and len(set(meanings)) == 3
 
     # Manual vs Cart equivalence (UT-03) and determinism (UT-18)
     r_manual = client.post(
@@ -146,20 +166,25 @@ def test_clustering_labels_consistency_and_out_of_range(client):
         },
     )
     assert r_manual.status_code == 200 and r_cart.status_code == 200
-    m_res = r_manual.get_json()["data"]["results"]
+    m_data = r_manual.get_json()["data"]
+    m_res = m_data["results"]
     c_res = r_cart.get_json()["data"]["results"]
     assert m_res["kmeans"]["cluster_id"] == c_res["kmeans"]["cluster_id"]
     assert m_res["agglomerative"]["cluster_id"] == c_res["agglomerative"]["cluster_id"]
     assert m_res["agglomerative"]["inference_strategy"] == "nearest_neighbor_reference"
     assert m_res["agglomerative"]["cluster_label"].startswith("Cluster ")
+    assert m_data["comparison"] is not None
+    assert m_data["comparison"]["alignment"] in {"serupa", "sebagian_serupa", "berbeda"}
+    assert m_res["kmeans"]["display_label"] == km_display[m_res["kmeans"]["cluster_id"]]
+    assert m_res["agglomerative"]["display_label"] == ah_display[m_res["agglomerative"]["cluster_id"]]
 
     # Corrected K-Means semantic check: 1 item at 10:00 -> Pagi; 1 item at 15:30 -> Sore; 5 items at 13:00 -> Siang
     pagi = client.post("/api/v1/clustering/predict", json={"mode": "manual", "jumlah_item": 1, "jam_transaksi": "10:00", "algorithms": ["kmeans"]}).get_json()["data"]["results"]["kmeans"]
     sore = client.post("/api/v1/clustering/predict", json={"mode": "manual", "jumlah_item": 1, "jam_transaksi": "15:30", "algorithms": ["kmeans"]}).get_json()["data"]["results"]["kmeans"]
     siang = client.post("/api/v1/clustering/predict", json={"mode": "manual", "jumlah_item": 5, "jam_transaksi": "13:00", "algorithms": ["kmeans"]}).get_json()["data"]["results"]["kmeans"]
-    assert pagi["cluster_label"] == "Pagi item sedikit"
-    assert sore["cluster_label"] == "Sore item sedikit"
-    assert siang["cluster_label"] == "Siang item banyak"
+    assert pagi["cluster_label"] == "Pagi item sedikit" and pagi["display_label"] == "Pembelian Pagi Hari"
+    assert sore["cluster_label"] == "Sore item sedikit" and sore["display_label"] == "Pembelian Sore Hari"
+    assert siang["cluster_label"] == "Siang item banyak" and siang["display_label"] == "Pembelian Lebih Banyak di Siang Hari"
 
     # Out-of-range jumlah_item > 11 succeeds with warning (Decision #3)
     oor = client.post("/api/v1/clustering/predict", json={"mode": "manual", "jumlah_item": 15, "jam_transaksi": "12:00", "algorithms": ["kmeans", "agglomerative"]})
@@ -267,6 +292,15 @@ def test_batch_clustering_and_association_flows(client):
     run_d = good_run.get_json()["data"]
     assert run_d["results"][0]["transaction_id"] == "00123"
     assert run_d["results"][0]["out_of_range"] is True
+    assert run_d["summary"] == {
+        "total_uploaded_transactions": 2,
+        "succeeded": 2,
+        "failed": 0,
+        "out_of_range_count": 1,
+    }
+    assert "kmeans" in run_d["by_algorithm"] and "agglomerative" in run_d["by_algorithm"]
+    assert run_d["by_algorithm"]["kmeans"]["top_finding"]
+    assert run_d["by_algorithm"]["kmeans"]["opportunity"]
 
     # Conflicting timestamps inside same transaction_id block preview
     conflict_csv = (

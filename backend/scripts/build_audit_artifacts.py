@@ -45,14 +45,124 @@ def main() -> None:
         "1": "Sore item sedikit",
         "2": "Siang item banyak",
     }
+    km_display_labels = {
+        "0": "Pembelian Pagi Hari",
+        "1": "Pembelian Sore Hari",
+        "2": "Pembelian Lebih Banyak di Siang Hari",
+    }
     ah_labels = {
         "0": "Cluster 0",
         "1": "Cluster 1",
         "2": "Cluster 2",
     }
+    ah_display_labels = {
+        "0": "Pembelian Lebih Banyak di Siang Hari",
+        "1": "Pembelian Ringan Siang–Sore Hari",
+        "2": "Pembelian Ringan Pagi Hari",
+    }
 
-    km_profiles = _enrich(audit["kmeans_profiles"], km_labels, is_ah=False)
-    ah_profiles = _enrich(audit["agglomerative_profiles"], ah_labels, is_ah=True)
+    km_copy = {
+        "0": {
+            "characteristics": (
+                "Kelompok transaksi ini didominasi pembelian dengan jumlah produk relatif rendah "
+                "pada pagi hari (80,6% terjadi di pagi hari, rata-rata 1,63 produk sekitar pukul 10:45)."
+            ),
+            "business_opportunity": (
+                "Pertimbangkan menguji paket sarapan atau penawaran produk pendamping untuk "
+                "meningkatkan jumlah pembelian."
+            ),
+            "meaning": (
+                "Waktu pembelian dan jumlah produk pada transaksi ini menyerupai karakteristik "
+                "kelompok pembelian pagi hari dari data historis The Bread Basket."
+            ),
+        },
+        "1": {
+            "characteristics": (
+                "Transaksi dalam kelompok ini cenderung terjadi pada sore hari dengan jumlah "
+                "pembelian relatif rendah (92,4% di siang–sore, rata-rata 1,65 produk sekitar pukul 15:03)."
+            ),
+            "business_opportunity": (
+                "Pertimbangkan penawaran camilan atau paket minuman sore hari untuk mendorong "
+                "pembelian tambahan."
+            ),
+            "meaning": (
+                "Waktu pembelian dan jumlah produk pada transaksi ini menyerupai karakteristik "
+                "kelompok pembelian sore hari yang umumnya membeli 1–2 produk."
+            ),
+        },
+        "2": {
+            "characteristics": (
+                "Kelompok transaksi ini memiliki rata-rata jumlah produk yang lebih tinggi dibandingkan "
+                "dua kelompok lainnya (rata-rata 4,15 produk sekitar pukul 13:02, dengan 42,8% terjadi di akhir pekan)."
+            ),
+            "business_opportunity": (
+                "Pertimbangkan menguji paket pembelian beberapa produk sekaligus serta mempersiapkan "
+                "ketersediaan produk pada periode tersebut."
+            ),
+            "meaning": (
+                "Jumlah produk yang dibeli lebih banyak daripada rata-rata transaksi harian dan "
+                "menyerupai pola pembelian besar di sekitar jam makan siang atau akhir pekan."
+            ),
+        },
+    }
+
+    ah_copy = {
+        "0": {
+            "characteristics": (
+                "Kelompok ini mencakup transaksi berjumlah produk banyak menjelang hingga siang hari "
+                "(rata-rata 4,09 produk sekitar pukul 12:15, dengan porsi akhir pekan tertinggi sebesar 43,2%)."
+            ),
+            "business_opportunity": (
+                "Pertimbangkan paket keluarga atau bundling beberapa roti sekaligus dan pastikan stok "
+                "produk favorit cukup menjelang siang serta akhir pekan."
+            ),
+            "meaning": (
+                "Transaksi ini paling dekat dengan pola historis pembelian berukuran besar "
+                "(3–11 produk) yang sering terjadi menjelang siang hari."
+            ),
+        },
+        "1": {
+            "characteristics": (
+                "Kelompok terbesar ini didominasi pembelian ringan pada siang hingga sore hari "
+                "(rata-rata 1,72 produk sekitar pukul 14:14, hampir seluruhnya di siang–sore hari)."
+            ),
+            "business_opportunity": (
+                "Cocok untuk uji coba promo minuman dan roti ringan siang–sore hari guna menambah "
+                "jumlah item per struk."
+            ),
+            "meaning": (
+                "Transaksi ini menyerupai mayoritas pembelian ringan siang–sore hari pada data "
+                "historis The Bread Basket (rata-rata 1–2 produk)."
+            ),
+        },
+        "2": {
+            "characteristics": (
+                "Seluruh transaksi dalam kelompok ini terjadi pada pagi hari dengan keranjang kecil "
+                "(100% pagi hari, rata-rata 1,45 produk sekitar pukul 10:13)."
+            ),
+            "business_opportunity": (
+                "Pertimbangkan penawaran kombo kopi dan roti pagi hari yang cepat disiapkan untuk "
+                "pelanggan pagi."
+            ),
+            "meaning": (
+                "Transaksi ini paling mirip dengan pola pembelian cepat pagi hari yang umumnya "
+                "hanya membeli satu hingga dua produk."
+            ),
+        },
+    }
+
+    def _enrich_with_copy(profiles: list[dict], labels: dict[str, str], display_labels: dict[str, str], copy_map: dict[str, dict], is_ah: bool) -> list[dict]:
+        enriched = _enrich(profiles, labels, is_ah=is_ah)
+        for item in enriched:
+            cid = str(item["cluster_id"])
+            item["display_label"] = display_labels[cid]
+            item["characteristics"] = copy_map[cid]["characteristics"]
+            item["business_opportunity"] = copy_map[cid]["business_opportunity"]
+            item["meaning"] = copy_map[cid]["meaning"]
+        return enriched
+
+    km_profiles = _enrich_with_copy(audit["kmeans_profiles"], km_labels, km_display_labels, km_copy, is_ah=False)
+    ah_profiles = _enrich_with_copy(audit["agglomerative_profiles"], ah_labels, ah_display_labels, ah_copy, is_ah=True)
 
     # Verified from model/kmeans_models/KMeans.ipynb Cell 38
     km_k_eval = [
@@ -138,6 +248,7 @@ def main() -> None:
                     "features": ["jumlah_item", "jam_transaksi"],
                     "inference_strategy": "kmeans_centroid",
                     "cluster_labels": km_labels,
+                    "display_labels": km_display_labels,
                     "label_correction_note": (
                         "Terbukti oleh KMeans.ipynb Cell 56: Cluster 0 = pagi item sedikit (1,63 item, 10:45), "
                         "Cluster 1 = sore item sedikit (1,65 item, 15:02), Cluster 2 = siang/banyak item (4,15 item, 13:02). "
@@ -158,6 +269,7 @@ def main() -> None:
                     "features": ["jumlah_item", "jam_transaksi"],
                     "inference_strategy": "nearest_neighbor_reference",
                     "cluster_labels": ah_labels,
+                    "display_labels": ah_display_labels,
                     "label_correction_note": (
                         "Nama cluster dipertahankan sesuai ID asli model (Cluster 0, Cluster 1, Cluster 2) "
                         "dengan interpretasi karakteristik statistik dari HAC.ipynb Cell 53–57."
