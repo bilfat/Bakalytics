@@ -184,6 +184,20 @@ interface AssocConfigPayload {
   catalog_size: number;
 }
 
+interface BundleLinkedRule {
+  antecedent: string[];
+  consequent: string[];
+  direction: string;
+  support: number;
+  confidence: number;
+  lift: number;
+  lift_relation: "positive" | "neutral" | "negative";
+  lift_relation_label: string;
+  ui_label: string;
+  meaning: string;
+  algorithms: string[];
+}
+
 interface BundleRow {
   items: string[];
   size: number;
@@ -201,6 +215,8 @@ interface BundleRow {
       total_transactions: number;
     }
   >;
+  linked_rules?: BundleLinkedRule[];
+  has_association_rule?: boolean;
   interpretation?: string;
   idea?: string;
 }
@@ -208,6 +224,7 @@ interface BundleRow {
 interface BundlesPayload {
   items: BundleRow[];
   total: number;
+  available_sizes?: number[];
   size_summary: Record<string, number>;
   top_bundle?: BundleRow | null;
 }
@@ -276,6 +293,13 @@ const RELATION_CHART_COLORS: Record<string, string> = {
 
 const DONUT_COLORS = ["#159A8C", "#D9C3B8"];
 
+function relationUiLabel(rel: string): string {
+  if (rel === "positive") return "Lebih Sering dari Biasanya";
+  if (rel === "neutral") return "Sesuai Kebiasaan Umum";
+  if (rel === "negative") return "Lebih Jarang dari Biasanya";
+  return rel;
+}
+
 function resolveTab(raw: string | null): TabId {
   if (raw === "patterns" || raw === "batch" || raw === "bundles") return raw;
   return "single";
@@ -327,12 +351,14 @@ function AssociationInner() {
   const [preview, setPreview] = useState<AssocPreview | null>(null);
   const [batchRes, setBatchRes] = useState<AssocBatchRun | null>(null);
   const [batchErr, setBatchErr] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [expandedBatchTid, setExpandedBatchTid] = useState<string | null>(null);
   const batchSeqRef = useRef(0);
 
   // Submenu 4: Bundles
   const [bundlesData, setBundlesData] = useState<BundlesPayload | null>(null);
+  const [knownBundleSizes, setKnownBundleSizes] = useState<string[]>(["2", "3"]);
   const [bundlesLoading, setBundlesLoading] = useState(false);
   const [bundlesErr, setBundlesErr] = useState<string | null>(null);
   const [bundleSizeFilter, setBundleSizeFilter] = useState<"all" | "2" | "3">("all");
@@ -358,9 +384,11 @@ function AssociationInner() {
     async (f: File, algs: string[]) => {
       const seq = ++batchSeqRef.current;
       setFile(f);
-      setBatchBusy(true);
-      setBatchErr(null);
+      setPreview(null);
       setBatchRes(null);
+      setBatchErr(null);
+      setPreviewBusy(true);
+      setBatchBusy(false);
       setExpandedBatchTid(null);
       const fd = new FormData();
       fd.append("file", f);
@@ -381,7 +409,7 @@ function AssociationInner() {
         }
       } finally {
         if (seq === batchSeqRef.current) {
-          setBatchBusy(false);
+          setPreviewBusy(false);
         }
       }
     },
@@ -419,6 +447,7 @@ function AssociationInner() {
       const res = await apiPostJson<RulesQueryPayload>("/association/rules/query", {
         algorithms: selectedAlgs,
         products: patternAntecedentFilter,
+        q: patternSearch,
         match_mode: matchMode,
         min_support: supRatio,
         min_confidence: confRatio,
@@ -439,7 +468,7 @@ function AssociationInner() {
         setRulesLoading(false);
       }
     }
-  }, [selectedAlgs, patternAntecedentFilter, matchMode, minSupPct, minConfPct, minLiftInput, liftRelation, patternSort]);
+  }, [selectedAlgs, patternAntecedentFilter, patternSearch, matchMode, minSupPct, minConfPct, minLiftInput, liftRelation, patternSort]);
 
   const loadBundles = useCallback(async () => {
     const seq = ++bundlesSeqRef.current;
@@ -457,6 +486,9 @@ function AssociationInner() {
       });
       if (seq === bundlesSeqRef.current) {
         setBundlesData(res.data);
+        if (res.data.available_sizes && res.data.available_sizes.length > 0) {
+          setKnownBundleSizes(res.data.available_sizes.map(String));
+        }
       }
     } catch {
       if (seq === bundlesSeqRef.current) {
@@ -523,6 +555,8 @@ function AssociationInner() {
     setPreview(null);
     setBatchRes(null);
     setBatchErr(null);
+    setPreviewBusy(false);
+    setBatchBusy(false);
     setExpandedBatchTid(null);
   };
 
@@ -570,15 +604,39 @@ function AssociationInner() {
     );
   }, [rulesData, patternSearch]);
 
+  const rulesSummary = useMemo(() => {
+    if (rulesData?.summary) return rulesData.summary;
+    const rows = filteredGroupedRules;
+    const pos = rows.filter((r) => r.lift_relation === "positive").length;
+    const neu = rows.filter((r) => r.lift_relation === "neutral").length;
+    const neg = rows.filter((r) => r.lift_relation === "negative").length;
+    const top = rows[0] || null;
+    return {
+      unique_patterns: rows.length,
+      positive_count: pos,
+      neutral_count: neu,
+      negative_count: neg,
+      neutral_or_negative_count: neu + neg,
+      top_pattern: top
+        ? {
+            pair_key: top.pair_key,
+            antecedent: top.antecedent,
+            consequent: top.consequent,
+            support: top.support,
+            confidence: top.confidence,
+            lift: top.lift,
+          }
+        : null,
+    };
+  }, [rulesData, filteredGroupedRules]);
+
   const patternDistributionData = useMemo(() => {
-    const sum = rulesData?.summary;
-    if (!sum) return [];
     return [
-      { name: "Hubungan Positif", jumlah: sum.positive_count, color: RELATION_CHART_COLORS.positive },
-      { name: "Hubungan Netral", jumlah: sum.neutral_count, color: RELATION_CHART_COLORS.neutral },
-      { name: "Hubungan Negatif", jumlah: sum.negative_count, color: RELATION_CHART_COLORS.negative },
+      { name: "Lebih Sering dari Biasanya", jumlah: rulesSummary.positive_count, color: RELATION_CHART_COLORS.positive },
+      { name: "Sesuai Kebiasaan Umum", jumlah: rulesSummary.neutral_count, color: RELATION_CHART_COLORS.neutral },
+      { name: "Lebih Jarang dari Biasanya", jumlah: rulesSummary.negative_count, color: RELATION_CHART_COLORS.negative },
     ];
-  }, [rulesData]);
+  }, [rulesSummary]);
 
   const patternTopChartData = useMemo(() => {
     return filteredGroupedRules.slice(0, 8).map((r) => ({
@@ -586,9 +644,10 @@ function AssociationInner() {
       shortName: `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`,
       antecedent: r.antecedent.join(" + "),
       consequent: r.consequent.join(" + "),
+      confidenceRatio: r.confidence,
       confidencePct: Number((r.confidence * 100).toFixed(1)),
-      supportPct: Number((r.support * 100).toFixed(2)),
-      lift: Number(r.lift.toFixed(2)),
+      supportRatio: r.support,
+      liftRaw: r.lift,
       color: RELATION_CHART_COLORS[r.lift_relation] || "#159A8C",
     }));
   }, [filteredGroupedRules]);
@@ -600,10 +659,7 @@ function AssociationInner() {
     return rows.filter((b) => b.items.some((it) => it.toLowerCase().includes(q)));
   }, [bundlesData, bundleSearch]);
 
-  const availableSizes = useMemo(() => {
-    const keys = Object.keys(bundlesData?.size_summary || {}).sort();
-    return keys.length > 0 ? keys : ["2", "3"];
-  }, [bundlesData]);
+  const availableSizes = knownBundleSizes;
 
   const bundleSizeChartData = useMemo(() => {
     const ss = bundlesData?.size_summary || {};
@@ -824,6 +880,21 @@ function AssociationInner() {
                 algorithms={selectedAlgs}
                 criteria={DEFAULT_CRITERIA}
               />
+
+              <div
+                className="insetBlock"
+                style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 12 }}
+              >
+                <p>
+                  Analisis Rekomendasi Produk menggunakan pola hubungan antarproduk yang telah
+                  dipelajari dari 93 produk The Bread Basket. Oleh karena itu, rekomendasi hanya
+                  dapat diberikan untuk produk dan kombinasi yang dikenali oleh model.
+                </p>
+                <p style={{ marginTop: 6 }}>
+                  Produk baru yang belum terdapat dalam katalog belum dapat dianalisis menggunakan
+                  aturan rekomendasi yang tersedia.
+                </p>
+              </div>
 
               {singleErr && (
                 <div className="alertBox alertError" role="alert" style={{ marginTop: 14 }}>
@@ -1165,29 +1236,42 @@ function AssociationInner() {
             </p>
           </div>
 
-          {/* Filter utama */}
+          {/* Filter utama yang disederhanakan (3.1 & 3.2) */}
           <div className="glassCard">
             <div
               style={{
                 display: "flex",
                 flexWrap: "wrap",
                 gap: 8,
-                marginBottom: 14,
+                marginBottom: 8,
               }}
               role="group"
               aria-label="Filter kategori hubungan pembelian"
             >
               {(
                 [
-                  ["positive", "Hubungan Pembelian Positif"],
-                  ["all", "Semua Pola Pembelian"],
-                  ["neutral", "Hubungan Pembelian Netral"],
-                  ["negative", "Hubungan Pembelian Negatif"],
-                ] as Array<[LiftRelationFilter, string]>
-              ).map(([rel, label]) => (
+                  ["all", "Semua Pola", "Menampilkan seluruh aturan hubungan (Lift berapa pun)"],
+                  [
+                    "positive",
+                    "Lebih Sering dari Biasanya",
+                    "Lift > 1: produk pasangan lebih sering dibeli bersama dibandingkan kebiasaan pembelian umumnya",
+                  ],
+                  [
+                    "neutral",
+                    "Sesuai Kebiasaan Umum",
+                    "Lift = 1: muncul bersama sesuai kebiasaan pembelian masing-masing produk",
+                  ],
+                  [
+                    "negative",
+                    "Lebih Jarang dari Biasanya",
+                    "Lift < 1: muncul bersama lebih jarang dibandingkan kebiasaan pembelian umumnya",
+                  ],
+                ] as Array<[LiftRelationFilter, string, string]>
+              ).map(([rel, label, tip]) => (
                 <button
                   key={rel}
                   type="button"
+                  title={tip}
                   className={`tabPill ${liftRelation === rel ? "tabPillActive" : ""}`}
                   onClick={() => {
                     setLiftRelation(rel);
@@ -1201,13 +1285,19 @@ function AssociationInner() {
               ))}
             </div>
 
+            <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
+              Kategori dibandingkan dengan kebiasaan pembelian umum produk pasangan (bukan sekadar
+              jumlah transaksi): <strong>Lebih Sering dari Biasanya</strong> (Lift &gt; 1),{" "}
+              <strong>Sesuai Kebiasaan Umum</strong> (Lift = 1),{" "}
+              <strong>Lebih Jarang dari Biasanya</strong> (Lift &lt; 1).
+            </p>
+
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
                 gap: 12,
                 alignItems: "end",
-                marginBottom: 14,
               }}
             >
               <div>
@@ -1252,8 +1342,8 @@ function AssociationInner() {
                   }
                 >
                   <option value="confidence_desc">Persentase Pembelian Pasangan (Confidence)</option>
-                  <option value="lift_desc">Hubungan Pembelian (Lift)</option>
                   <option value="support_desc">Frekuensi Dibeli Bersama (Support)</option>
+                  <option value="lift_desc">Nilai Lift (Lift)</option>
                 </select>
               </div>
 
@@ -1278,14 +1368,7 @@ function AssociationInner() {
               </div>
             </div>
 
-            <ProductPicker
-              purpose="association"
-              selected={patternAntecedentFilter}
-              onChange={setPatternAntecedentFilter}
-              placeholder="Saring berdasarkan produk awal (antecedent)..."
-            />
-
-            {/* Accordion Pengaturan Analisis Lanjutan */}
+            {/* Accordion Pengaturan Analisis Lanjutan (termasuk filter produk spesifik akademik) */}
             <details
               style={{
                 marginTop: 14,
@@ -1307,8 +1390,8 @@ function AssociationInner() {
                 <ChevronDown size={15} /> Pengaturan Analisis Lanjutan
               </summary>
 
-              <div style={{ marginTop: 12 }}>
-                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 12 }}>
+              <div style={{ marginTop: 12, display: "grid", gap: 14 }}>
+                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
                   {config?.mining_floors?.note ||
                     "Pengaturan di sini menyaring aturan hasil mining yang sudah tersedia pada model (batas mining awal Support 1% dan Confidence 30%), tidak melatih ulang model."}
                 </p>
@@ -1365,7 +1448,7 @@ function AssociationInner() {
                   </div>
                   <div>
                     <label className="fieldLabel" htmlFor="adv-match">
-                      Cara pencocokan produk
+                      Cara pencocokan produk awal
                     </label>
                     <select
                       id="adv-match"
@@ -1377,6 +1460,19 @@ function AssociationInner() {
                       <option value="exact">Harus sama persis</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label className="fieldLabel">
+                    Saring Produk Awal Spesifik (Antecedent — opsional)
+                  </label>
+                  <ProductPicker
+                    purpose="association"
+                    selected={patternAntecedentFilter}
+                    onChange={setPatternAntecedentFilter}
+                    placeholder="Cari nama produk awal..."
+                    enableEnhancedCatalog
+                  />
                 </div>
               </div>
             </details>
@@ -1399,25 +1495,39 @@ function AssociationInner() {
               <div className="gridKpi">
                 <div className="statCard">
                   <span className="metricCellLabel">Pola pembelian unik ditemukan</span>
-                  <div className="statValue">{fmtInt(rulesData.summary.unique_patterns)}</div>
+                  <div className="statValue">{fmtInt(rulesSummary.unique_patterns)}</div>
                 </div>
                 <div className="statCard">
-                  <span className="metricCellLabel">Hubungan pembelian positif</span>
-                  <div className="statValue">{fmtInt(rulesData.summary.positive_count)}</div>
+                  <span className="metricCellLabel">Lebih sering dari biasanya</span>
+                  <div className="statValue">{fmtInt(rulesSummary.positive_count)}</div>
                 </div>
                 <div className="statCard">
-                  <span className="metricCellLabel">Hubungan netral / negatif</span>
+                  <span className="metricCellLabel">Sesuai kebiasaan / lebih jarang</span>
                   <div className="statValue">
-                    {fmtInt(rulesData.summary.neutral_or_negative_count)}
+                    {fmtInt(rulesSummary.neutral_or_negative_count)}
                   </div>
                 </div>
                 <div className="statCard">
-                  <span className="metricCellLabel">Pola paling menonjol</span>
+                  <span className="metricCellLabel">
+                    {patternSort === "support_desc"
+                      ? "Frekuensi Dibeli Bersama Tertinggi"
+                      : patternSort === "lift_desc"
+                        ? "Nilai Lift Tertinggi"
+                        : "Persentase Pembelian Pasangan Tertinggi"}
+                  </span>
                   <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginTop: 4 }}>
-                    {rulesData.summary.top_pattern
-                      ? `${rulesData.summary.top_pattern.pair_key} (${fmtPct1(
-                          rulesData.summary.top_pattern.confidence
-                        )})`
+                    {rulesSummary.top_pattern
+                      ? patternSort === "support_desc"
+                        ? `${rulesSummary.top_pattern.pair_key} (${fmtPct2(
+                            rulesSummary.top_pattern.support
+                          )})`
+                        : patternSort === "lift_desc"
+                          ? `${rulesSummary.top_pattern.pair_key} (${fmtLift(
+                              rulesSummary.top_pattern.lift
+                            )})`
+                          : `${rulesSummary.top_pattern.pair_key} (${fmtPct1(
+                              rulesSummary.top_pattern.confidence
+                            )})`
                       : "Tidak ada"}
                   </div>
                 </div>
@@ -1455,8 +1565,8 @@ function AssociationInner() {
                             tick={{ fill: "#2B211D", fontSize: 12 }}
                           />
                           <Tooltip
-                            formatter={(val: number, _n, item) => [
-                              `${String(val).replace(".", ",")}% pembeli ${item?.payload?.antecedent} juga membeli ${item?.payload?.consequent} (Lift ${item?.payload?.lift})`,
+                            formatter={(_val: number, _n, item) => [
+                              `${fmtPct1(item?.payload?.confidenceRatio)} pembeli ${item?.payload?.antecedent} juga membeli ${item?.payload?.consequent} (Lift ${fmtLift(item?.payload?.liftRaw)})`,
                               "Confidence",
                             ]}
                           />
@@ -1473,8 +1583,8 @@ function AssociationInner() {
                   <div className="chartCard">
                     <h3 style={{ marginBottom: 4 }}>Distribusi Kategori Hubungan Pembelian</h3>
                     <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
-                      Perbandingan pola positif (Lift &gt; 1), netral (Lift = 1), dan negatif (Lift
-                      &lt; 1) dari filter saat ini.
+                      Perbandingan kategori hubungan pembelian (Lift &gt; 1, Lift = 1, dan Lift &lt;
+                      1) dari filter saat ini.
                     </p>
                     <div className="chartBox" style={{ height: 270 }}>
                       <ResponsiveContainer width="100%" height="100%">
@@ -1643,8 +1753,8 @@ function AssociationInner() {
                       {filteredGroupedRules.length === 0 ? (
                         <tr>
                           <td colSpan={7} style={{ textAlign: "center", padding: 26 }}>
-                            Belum ada pola pembelian yang sesuai dengan filter dan pengaturan saat
-                            ini.
+                            Belum ditemukan pola pembelian dengan kategori hubungan dan pengaturan
+                            filter ini. Tidak ada aturan baru yang dibuat secara otomatis.
                           </td>
                         </tr>
                       ) : (
@@ -1665,8 +1775,9 @@ function AssociationInner() {
                                       ? "badge badgeNeutral"
                                       : "badge badgeError"
                                 }
+                                title={r.lift_relation_label}
                               >
-                                {fmtLift(r.lift)} · {r.lift_relation_label}
+                                {fmtLift(r.lift)} · {relationUiLabel(r.lift_relation)}
                               </span>
                             </td>
                             <td>
@@ -1724,7 +1835,7 @@ function AssociationInner() {
 
             <div className="insetBlock" style={{ marginBottom: 14, fontSize: "0.86rem" }}>
               <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginBottom: 4 }}>
-                Ketentuan Format File &amp; Batas Sistem
+                Ketentuan Format File &amp; Cakupan Katalog
               </div>
               <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
                 <li>
@@ -1733,8 +1844,10 @@ function AssociationInner() {
                   koma).
                 </li>
                 <li>
-                  Nama produk harus sesuai dengan 93 katalog produk The Bread Basket. Produk yang
-                  tidak dikenali akan ditandai untuk diperbaiki sebelum analisis dijalankan.
+                  Analisis Rekomendasi Produk menggunakan pola hubungan antarproduk yang telah
+                  dipelajari dari 93 produk The Bread Basket. Oleh karena itu, rekomendasi hanya
+                  dapat diberikan untuk produk dan kombinasi yang dikenali oleh model; produk baru
+                  di luar katalog ditandai saat pratinjau.
                 </li>
                 <li>
                   Batas ukuran file: maksimal 10 MB atau 20.000 baris transaksi. Analisis memakai
@@ -1797,9 +1910,16 @@ function AssociationInner() {
             </div>
           )}
 
-          {batchBusy && !preview && <div className="skeleton" style={{ height: 180 }} />}
+          {previewBusy && (
+            <div className="glassCard" role="status" aria-live="polite">
+              <p style={{ fontWeight: 600, color: "var(--espresso-ink)", marginBottom: 10 }}>
+                Sedang memeriksa format dan isi file penjualan Anda.
+              </p>
+              <div className="skeleton" style={{ height: 150 }} />
+            </div>
+          )}
 
-          {preview && (
+          {!previewBusy && preview && (
             <div className="glassCard">
               <div
                 style={{
@@ -2225,6 +2345,22 @@ function AssociationInner() {
             </p>
           </div>
 
+          <div className="alertBox alertInfo">
+            <Info size={19} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div style={{ fontSize: "0.88rem" }}>
+              <p>
+                Popularitas paket menunjukkan seberapa sering beberapa produk ditemukan dalam satu
+                transaksi. Sementara itu, hubungan pembelian menunjukkan apakah produk tersebut
+                dibeli bersama lebih sering atau lebih jarang dibandingkan kebiasaan pembelian secara
+                umum.
+              </p>
+              <p style={{ marginTop: 6, fontWeight: 600 }}>
+                Kombinasi yang populer belum tentu memiliki hubungan pembelian yang positif. Gunakan
+                informasi ini sebagai bahan pertimbangan sebelum menentukan paket promosi.
+              </p>
+            </div>
+          </div>
+
           {bundlesErr && (
             <div className="alertBox alertError" role="alert">
               <XCircle size={18} /> <span>{bundlesErr}</span>
@@ -2419,6 +2555,34 @@ function AssociationInner() {
                           {b.interpretation}
                         </p>
 
+                        {b.linked_rules && b.linked_rules.length > 0 ? (
+                          <div
+                            style={{
+                              marginTop: 10,
+                              fontSize: "0.82rem",
+                              color: "var(--prose-roast)",
+                            }}
+                          >
+                            {b.linked_rules.map((lr, idx) => (
+                              <div key={idx}>
+                                <strong>Aturan terkait:</strong> {lr.direction} · Support{" "}
+                                {fmtPct2(lr.support)} · Lift {fmtLift(lr.lift)} ({lr.ui_label})
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p
+                            style={{
+                              marginTop: 10,
+                              fontSize: "0.82rem",
+                              color: "var(--muted-cocoa)",
+                            }}
+                          >
+                            Lift aturan asosiasi tidak tersedia untuk kombinasi ini pada ambang batas
+                            aktif.
+                          </p>
+                        )}
+
                         <div className="insetBlock" style={{ marginTop: 12 }}>
                           <div
                             style={{
@@ -2474,7 +2638,7 @@ function AssociationInner() {
                   <p style={{ fontSize: "0.9rem", color: "var(--prose-roast)", marginBottom: 10 }}>
                     {selectedBundleDetail.interpretation}
                   </p>
-                  <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                  <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 12 }}>
                     Rincian per metode:{" "}
                     {selectedBundleDetail.algorithms
                       .map((aid) => {
@@ -2486,6 +2650,28 @@ function AssociationInner() {
                       })
                       .join(" · ")}
                   </p>
+                  {selectedBundleDetail.linked_rules &&
+                  selectedBundleDetail.linked_rules.length > 0 ? (
+                    <div className="insetBlock">
+                      <h4 style={{ marginBottom: 6 }}>Hubungan Pembelian (Aturan Asosiasi Terkait)</h4>
+                      <div style={{ display: "grid", gap: 6, fontSize: "0.86rem" }}>
+                        {selectedBundleDetail.linked_rules.map((lr, idx) => (
+                          <div key={idx}>
+                            <strong>{lr.direction}</strong> — {lr.ui_label} (Lift{" "}
+                            {fmtLift(lr.lift)}, Support {fmtPct2(lr.support)}, Confidence{" "}
+                            {fmtPct1(lr.confidence)}). {lr.meaning}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="insetBlock">
+                      <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)" }}>
+                        Aturan asosiasi dan nilai Lift tidak tersedia untuk kombinasi ini pada
+                        ambang batas model aktif (hanya popularitas kemunculan bersama yang diukur).
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2502,6 +2688,7 @@ function AssociationInner() {
                         <BarChart
                           data={filteredBundles.slice(0, 8).map((b) => ({
                             name: b.items.join(" + "),
+                            supportRatio: b.support,
                             supportPct: Number((b.support * 100).toFixed(2)),
                             count: b.count,
                             estimated: b.count_is_estimated,
@@ -2513,7 +2700,7 @@ function AssociationInner() {
                           <XAxis
                             type="number"
                             tick={{ fill: "#2B211D", fontSize: 12 }}
-                            tickFormatter={(v) => `${v}%`}
+                            tickFormatter={(v) => `${String(v).replace(".", ",")}%`}
                           />
                           <YAxis
                             type="category"
@@ -2522,8 +2709,8 @@ function AssociationInner() {
                             tick={{ fill: "#2B211D", fontSize: 12 }}
                           />
                           <Tooltip
-                            formatter={(val: number, _n, item) => [
-                              `${String(val).replace(".", ",")}% transaksi (${
+                            formatter={(_val: number, _n, item) => [
+                              `${fmtPct2(item?.payload?.supportRatio)} transaksi (${
                                 item?.payload?.estimated ? "≈ " : ""
                               }${fmtInt(item?.payload?.count)} struk)`,
                               "Support",

@@ -1,14 +1,16 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Download,
+  Info,
   Minus,
   Plus,
+  Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -179,9 +181,11 @@ interface BatchRun {
     string,
     {
       cluster_count: number;
+      dominance_type?: "single" | "tie" | "uniform" | "none";
+      dominant_clusters?: string[];
       distribution: BatchAlgoDistributionItem[];
       top_finding: string;
-      opportunity: string;
+      opportunity: string | null;
     }
   >;
   results: Array<{
@@ -257,14 +261,18 @@ function ClusteringInner() {
   const [singleWarn, setSingleWarn] = useState<string[]>([]);
   const [singleErr, setSingleErr] = useState<string | null>(null);
   const [singleBusy, setSingleBusy] = useState(false);
+  const [singleDirtyNotice, setSingleDirtyNotice] = useState(false);
+  const singleSeqRef = useRef(0);
 
   // Batch analysis state
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<BatchPreview | null>(null);
   const [batchRes, setBatchRes] = useState<BatchRun | null>(null);
   const [batchErr, setBatchErr] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [visibleBatchRows, setVisibleBatchRows] = useState(BATCH_PREVIEW_CAP);
+  const batchSeqRef = useRef(0);
 
   useEffect(() => {
     if (rawTab === "cart" || rawMode === "cart") {
@@ -285,20 +293,81 @@ function ClusteringInner() {
       });
   }, []);
 
-  const toggleAlg = (aid: string) => {
-    setSelectedAlgs((prev) => {
-      if (prev.includes(aid)) {
-        return prev.length > 1 ? prev.filter((x) => x !== aid) : prev;
-      }
-      return [...prev, aid];
-    });
+  const invalidateSingleResult = () => {
+    singleSeqRef.current += 1;
+    setSingleBusy(false);
+    if (singleRes || singleWarn.length > 0 || singleErr) {
+      setSingleRes(null);
+      setSingleWarn([]);
+      setSingleErr(null);
+      setSingleDirtyNotice(true);
+    }
+  };
+
+  const handlePreview = async (f: File, algsOverride?: string[]) => {
+    const activeAlgs = algsOverride || selectedAlgs;
+    const seq = ++batchSeqRef.current;
+    setFile(f);
     setPreview(null);
     setBatchRes(null);
+    setBatchErr(null);
+    setPreviewBusy(true);
+    setBatchBusy(false);
+    setVisibleBatchRows(BATCH_PREVIEW_CAP);
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("algorithms", activeAlgs.join(","));
+    try {
+      const res = await apiPostForm<BatchPreview>("/clustering/batch/preview", fd);
+      if (seq === batchSeqRef.current) {
+        setPreview(res.data);
+      }
+    } catch (err) {
+      if (seq === batchSeqRef.current) {
+        setPreview(null);
+        setBatchErr((err as ApiClientError).message);
+      }
+    } finally {
+      if (seq === batchSeqRef.current) {
+        setPreviewBusy(false);
+      }
+    }
+  };
+
+  const handleClearBatchFile = () => {
+    batchSeqRef.current += 1;
+    setFile(null);
+    setPreview(null);
+    setBatchRes(null);
+    setBatchErr(null);
+    setPreviewBusy(false);
+    setBatchBusy(false);
+    setVisibleBatchRows(BATCH_PREVIEW_CAP);
+  };
+
+  const toggleAlg = (aid: string) => {
+    const nextAlgs = selectedAlgs.includes(aid)
+      ? selectedAlgs.length > 1
+        ? selectedAlgs.filter((x) => x !== aid)
+        : selectedAlgs
+      : [...selectedAlgs, aid];
+    if (nextAlgs.join(",") === selectedAlgs.join(",")) return;
+    setSelectedAlgs(nextAlgs);
+    invalidateSingleResult();
+    if (file) {
+      void handlePreview(file, nextAlgs);
+    } else {
+      setPreview(null);
+      setBatchRes(null);
+    }
   };
 
   const switchTab = (next: TabId) => router.push(`/clustering?tab=${next}`);
 
   const switchSingleMode = (mode: SingleInputMode) => {
+    if (mode !== singleMode) {
+      invalidateSingleResult();
+    }
     setSingleMode(mode);
     setSingleErr(null);
     router.replace(`/clustering?tab=single&mode=${mode}`, { scroll: false });
@@ -306,9 +375,11 @@ function ClusteringInner() {
 
   const runManual = async (e: React.FormEvent) => {
     e.preventDefault();
+    const seq = ++singleSeqRef.current;
     setSingleBusy(true);
     setSingleErr(null);
     setSingleWarn([]);
+    setSingleDirtyNotice(false);
     try {
       const res = await apiPostJson<PredictPayload>("/clustering/predict", {
         mode: "manual",
@@ -316,12 +387,18 @@ function ClusteringInner() {
         jam_transaksi: jam,
         algorithms: selectedAlgs,
       });
-      setSingleRes(res.data);
-      setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      if (seq === singleSeqRef.current) {
+        setSingleRes(res.data);
+        setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      }
     } catch (err) {
-      setSingleErr((err as ApiClientError).message);
+      if (seq === singleSeqRef.current) {
+        setSingleErr((err as ApiClientError).message);
+      }
     } finally {
-      setSingleBusy(false);
+      if (seq === singleSeqRef.current) {
+        setSingleBusy(false);
+      }
     }
   };
 
@@ -330,9 +407,11 @@ function ClusteringInner() {
       setSingleErr("Pilih minimal satu produk terlebih dahulu untuk menyusun keranjang.");
       return;
     }
+    const seq = ++singleSeqRef.current;
     setSingleBusy(true);
     setSingleErr(null);
     setSingleWarn([]);
+    setSingleDirtyNotice(false);
     try {
       const res = await apiPostJson<PredictPayload>("/clustering/predict", {
         mode: "cart",
@@ -340,37 +419,24 @@ function ClusteringInner() {
         jam_transaksi: cartJam,
         algorithms: selectedAlgs,
       });
-      setSingleRes(res.data);
-      setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      if (seq === singleSeqRef.current) {
+        setSingleRes(res.data);
+        setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      }
     } catch (err) {
-      setSingleErr((err as ApiClientError).message);
+      if (seq === singleSeqRef.current) {
+        setSingleErr((err as ApiClientError).message);
+      }
     } finally {
-      setSingleBusy(false);
-    }
-  };
-
-  const handlePreview = async (f: File) => {
-    setFile(f);
-    setBatchBusy(true);
-    setBatchErr(null);
-    setBatchRes(null);
-    setVisibleBatchRows(BATCH_PREVIEW_CAP);
-    const fd = new FormData();
-    fd.append("file", f);
-    fd.append("algorithms", selectedAlgs.join(","));
-    try {
-      const res = await apiPostForm<BatchPreview>("/clustering/batch/preview", fd);
-      setPreview(res.data);
-    } catch (err) {
-      setPreview(null);
-      setBatchErr((err as ApiClientError).message);
-    } finally {
-      setBatchBusy(false);
+      if (seq === singleSeqRef.current) {
+        setSingleBusy(false);
+      }
     }
   };
 
   const handleRunBatch = async () => {
-    if (!file || !preview) return;
+    if (!file || !preview || !preview.ready) return;
+    const seq = ++batchSeqRef.current;
     setBatchBusy(true);
     setBatchErr(null);
     setVisibleBatchRows(BATCH_PREVIEW_CAP);
@@ -380,11 +446,17 @@ function ClusteringInner() {
     fd.append("preview_digest", preview.preview_digest);
     try {
       const res = await apiPostForm<BatchRun>("/clustering/batch/predict", fd);
-      setBatchRes(res.data);
+      if (seq === batchSeqRef.current) {
+        setBatchRes(res.data);
+      }
     } catch (err) {
-      setBatchErr((err as ApiClientError).message);
+      if (seq === batchSeqRef.current) {
+        setBatchErr((err as ApiClientError).message);
+      }
     } finally {
-      setBatchBusy(false);
+      if (seq === batchSeqRef.current) {
+        setBatchBusy(false);
+      }
     }
   };
 
@@ -730,7 +802,7 @@ function ClusteringInner() {
                   name: formatShortLabel(resolved),
                   fullName: resolved,
                   transaksi: p.count,
-                  persentase: Number((p.share * 100).toFixed(1)),
+                  share: p.share,
                   color: CLUSTER_COLORS[idx % CLUSTER_COLORS.length],
                 };
               });
@@ -776,7 +848,7 @@ function ClusteringInner() {
                           />
                           <Tooltip
                             formatter={(val: number, _name, item) => [
-                              `${fmtInt(val)} transaksi (${String(item?.payload?.persentase ?? 0).replace(".", ",")}%)`,
+                              `${fmtInt(val)} transaksi (${fmtPct1(Number(item?.payload?.share ?? 0))})`,
                               item?.payload?.fullName || "Kelompok",
                             ]}
                           />
@@ -969,7 +1041,10 @@ function ClusteringInner() {
                         required
                         className="inputControl"
                         value={jumlahItem}
-                        onChange={(e) => setJumlahItem(e.target.value)}
+                        onChange={(e) => {
+                          setJumlahItem(e.target.value);
+                          invalidateSingleResult();
+                        }}
                       />
                       <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
                         Contoh: 2 roti dan 1 kopi berjumlah 3 produk.
@@ -983,11 +1058,27 @@ function ClusteringInner() {
                       <Time24Select
                         id="cl-jam"
                         value={jam}
-                        onChange={setJam}
+                        onChange={(nextJam) => {
+                          setJam(nextJam);
+                          invalidateSingleResult();
+                        }}
                         ariaLabel="Waktu pembelian dalam format 24 jam"
                       />
                       <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
                         Masukkan jam yang tercantum pada struk dalam format 24 jam.
+                      </p>
+                    </div>
+
+                    <div className="insetBlock" style={{ fontSize: "0.84rem", color: "var(--prose-roast)" }}>
+                      <p>
+                        Analisis Pola Belanja menggunakan jumlah produk dan waktu transaksi sebagai
+                        dasar pengelompokan. Anda dapat menggunakan catatan transaksi dari toko
+                        lain selama format data sesuai dengan ketentuan.
+                      </p>
+                      <p style={{ marginTop: 6, color: "var(--muted-cocoa)" }}>
+                        Model tetap menggunakan pola transaksi historis The Bread Basket sebagai
+                        acuan. Hasil terhadap toko lain perlu dipertimbangkan karena karakteristik
+                        transaksinya dapat berbeda.
                       </p>
                     </div>
 
@@ -1024,6 +1115,7 @@ function ClusteringInner() {
                           });
                           return out;
                         });
+                        invalidateSingleResult();
                       }}
                     />
                   </div>
@@ -1051,12 +1143,13 @@ function ClusteringInner() {
                                 type="button"
                                 className="btnGhost"
                                 aria-label={`Kurangi ${name}`}
-                                onClick={() =>
+                                onClick={() => {
                                   setCartQty((prev) => ({
                                     ...prev,
                                     [name]: Math.max(1, (prev[name] || 1) - 1),
-                                  }))
-                                }
+                                  }));
+                                  invalidateSingleResult();
+                                }}
                               >
                                 <Minus size={15} />
                               </button>
@@ -1070,12 +1163,13 @@ function ClusteringInner() {
                                 type="button"
                                 className="btnGhost"
                                 aria-label={`Tambah ${name}`}
-                                onClick={() =>
+                                onClick={() => {
                                   setCartQty((prev) => ({
                                     ...prev,
                                     [name]: (prev[name] || 1) + 1,
-                                  }))
-                                }
+                                  }));
+                                  invalidateSingleResult();
+                                }}
                               >
                                 <Plus size={15} />
                               </button>
@@ -1110,7 +1204,10 @@ function ClusteringInner() {
                     <Time24Select
                       id="cart-jam"
                       value={cartJam}
-                      onChange={setCartJam}
+                      onChange={(nextJam) => {
+                        setCartJam(nextJam);
+                        invalidateSingleResult();
+                      }}
                       ariaLabel="Waktu pembelian keranjang dalam format 24 jam"
                     />
                   </div>
@@ -1131,17 +1228,40 @@ function ClusteringInner() {
                     {singleBusy ? "Sedang menganalisis…" : "Analisis Transaksi"}
                   </button>
 
-                  <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 12 }}>
-                    Analisis pengelompokan didasarkan pada jumlah produk dan waktu pembelian. Jenis
-                    produk digunakan untuk membantu menyusun keranjang, bukan sebagai penentu
-                    langsung kelompok transaksi.
-                  </p>
+                  <div
+                    className="insetBlock"
+                    style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 12 }}
+                  >
+                    <p>
+                      Pemilihan nama produk di sini hanya digunakan sebagai alat bantu menghitung
+                      total produk dalam keranjang. Analisis pengelompokan tetap didasarkan pada
+                      jumlah produk dan waktu pembelian.
+                    </p>
+                    <p style={{ marginTop: 6 }}>
+                      Jika produk Anda belum terdapat pada daftar katalog, gunakan mode{" "}
+                      <strong>Input Manual</strong> atau <strong>Analisis Banyak Transaksi</strong>.
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
 
             <div>
-              {singleRes ? (
+              {singleDirtyNotice && !singleRes && !singleBusy && (
+                <div className="alertBox alertInfo" role="status" style={{ marginBottom: 14 }}>
+                  <Info size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>
+                    Informasi transaksi telah berubah. Silakan jalankan analisis kembali untuk
+                    mendapatkan hasil terbaru.
+                  </span>
+                </div>
+              )}
+
+              {singleBusy ? (
+                <div className="glassCard">
+                  <div className="skeleton" style={{ height: 180 }} />
+                </div>
+              ) : singleRes ? (
                 renderSingleResults(singleRes, singleWarn)
               ) : (
                 <div className="glassCard">
@@ -1177,7 +1297,7 @@ function ClusteringInner() {
               style={{ marginBottom: 16, fontSize: "0.86rem", color: "var(--prose-roast)" }}
             >
               <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginBottom: 4 }}>
-                Ketentuan file &amp; acuan model
+                Ketentuan file &amp; cakupan analisis
               </div>
               <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
                 <li>
@@ -1187,9 +1307,14 @@ function ClusteringInner() {
                 </li>
                 <li>Batas ukuran file: maksimal 10 MB atau 20.000 baris data.</li>
                 <li>
-                  Acuan model: sistem menggunakan model yang dilatih dari 9.465 transaksi historis{" "}
-                  <strong>The Bread Basket</strong> dengan rentang pelatihan 1–11 produk per
-                  transaksi.
+                  Analisis Pola Belanja menggunakan jumlah produk dan waktu transaksi sebagai dasar
+                  pengelompokan. Anda dapat menggunakan catatan transaksi dari toko lain (nama produk
+                  bebas) selama format data sesuai ketentuan.
+                </li>
+                <li>
+                  Model tetap menggunakan pola transaksi historis <strong>The Bread Basket</strong>{" "}
+                  (9.465 transaksi, rentang 1–11 produk) sebagai acuan. Hasil terhadap toko lain
+                  perlu dipertimbangkan karena karakteristik transaksinya dapat berbeda.
                 </li>
               </ul>
             </div>
@@ -1201,6 +1326,11 @@ function ClusteringInner() {
               <a className="btnSecondary" href="/api/v1/templates?task=clustering&format=xlsx">
                 <Download size={16} /> Unduh Format Catatan Penjualan (Excel)
               </a>
+              {file && (
+                <button type="button" className="btnGhost" onClick={handleClearBatchFile}>
+                  <Trash2 size={15} /> Hapus File
+                </button>
+              )}
             </div>
 
             <label
@@ -1219,7 +1349,7 @@ function ClusteringInner() {
             >
               <Upload size={22} color="var(--berry-deep)" />
               <strong style={{ color: "var(--espresso-ink)" }}>
-                {file ? file.name : "Pilih file penjualan Anda"}
+                {file ? `File aktif: ${file.name} (klik untuk ganti file)` : "Pilih file penjualan Anda"}
               </strong>
               <span style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
                 Gunakan file CSV atau Excel sesuai format yang tersedia.
@@ -1231,6 +1361,7 @@ function ClusteringInner() {
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void handlePreview(f);
+                  e.target.value = "";
                 }}
               />
             </label>
@@ -1242,7 +1373,16 @@ function ClusteringInner() {
             </div>
           )}
 
-          {preview && (
+          {previewBusy && (
+            <div className="glassCard" role="status" aria-live="polite">
+              <p style={{ fontWeight: 600, color: "var(--espresso-ink)", marginBottom: 10 }}>
+                Sedang memeriksa format dan isi file penjualan Anda.
+              </p>
+              <div className="skeleton" style={{ height: 150 }} />
+            </div>
+          )}
+
+          {!previewBusy && preview && (
             <div className="glassCard">
               <div
                 style={{
@@ -1530,7 +1670,7 @@ function ClusteringInner() {
                       name: formatShortLabel(item.display_label),
                       fullName: item.display_label,
                       jumlah: item.count,
-                      persentase: item.percentage,
+                      share: item.share,
                       color: CLUSTER_COLORS[idx % CLUSTER_COLORS.length],
                     }));
 
@@ -1578,7 +1718,7 @@ function ClusteringInner() {
                               />
                               <Tooltip
                                 formatter={(val: number, _name, item) => [
-                                  `${fmtInt(val)} transaksi (${String(item?.payload?.persentase ?? 0).replace(".", ",")}%)`,
+                                  `${fmtInt(val)} transaksi (${fmtPct1(Number(item?.payload?.share ?? 0))})`,
                                   item?.payload?.fullName || "Kelompok",
                                 ]}
                               />
@@ -1599,24 +1739,26 @@ function ClusteringInner() {
                                 {algoStats.top_finding}
                               </p>
                             </div>
-                            <div className="insetBlock">
-                              <h4 style={{ fontSize: "0.9rem", marginBottom: 4 }}>
-                                Peluang yang dapat dipertimbangkan
-                              </h4>
-                              <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
-                                {algoStats.opportunity}
-                              </p>
-                              <p
-                                style={{
-                                  fontSize: "0.82rem",
-                                  color: "var(--muted-cocoa)",
-                                  marginTop: 6,
-                                }}
-                              >
-                                Saran strategi disusun dari karakteristik kelompok dominan pada
-                                batch ini, bukan jaminan kenaikan penjualan.
-                              </p>
-                            </div>
+                            {algoStats.opportunity && algoStats.dominance_type !== "none" && (
+                              <div className="insetBlock">
+                                <h4 style={{ fontSize: "0.9rem", marginBottom: 4 }}>
+                                  Peluang yang dapat dipertimbangkan
+                                </h4>
+                                <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                                  {algoStats.opportunity}
+                                </p>
+                                <p
+                                  style={{
+                                    fontSize: "0.82rem",
+                                    color: "var(--muted-cocoa)",
+                                    marginTop: 6,
+                                  }}
+                                >
+                                  Saran strategi disusun dari karakteristik pola hasil batch ini,
+                                  bukan jaminan kenaikan penjualan.
+                                </p>
+                              </div>
+                            )}
                           </div>
                         )}
                       </section>
