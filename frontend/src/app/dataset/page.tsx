@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Eye, Search, X } from "lucide-react";
 import { PageEnter } from "@/components/MotionPrimitives";
 import { apiGet } from "@/lib/api";
-import { fmtHourDecimal, fmtInt } from "@/lib/format";
+import { fmtDateTime24, fmtHourDecimal, fmtInt } from "@/lib/format";
 
 interface DatasetInfo {
   source: { name: string; file: string; period_start: string; period_end: string };
@@ -289,7 +289,7 @@ function DatasetInner() {
                 return view === "transactions" ? (
                   <tr key={tid}>
                     <td className="tabular"><strong>{tid}</strong></td>
-                    <td>{String(r.date_time)}</td>
+                    <td className="tabular">{fmtDateTime24(String(r.date_time))}</td>
                     <td>{pd}</td>
                     <td>{dy}</td>
                     <td className="numCell">{String(r.jumlah_item)}</td>
@@ -307,7 +307,7 @@ function DatasetInner() {
                       <strong>{String(r.item)}</strong>{" "}
                       {Boolean(r.is_adjustment) && <span className="badge badgeWarning">Koreksi</span>}
                     </td>
-                    <td>{String(r.date_time)}</td>
+                    <td className="tabular">{fmtDateTime24(String(r.date_time))}</td>
                     <td>{pd}</td>
                     <td>{dy}</td>
                     <td>
@@ -393,7 +393,7 @@ function DatasetInner() {
               </button>
             </div>
             <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
-              {detail.date_time} (pukul {fmtHourDecimal(detail.jam_transaksi)}) •{" "}
+              {fmtDateTime24(detail.date_time)} (pukul {fmtHourDecimal(detail.jam_transaksi)}) •{" "}
               {PERIOD_LABEL[detail.period_day] || detail.period_day} •{" "}
               {DAY_LABEL[detail.weekday_weekend] || detail.weekday_weekend} • {detail.jumlah_item} item
             </p>

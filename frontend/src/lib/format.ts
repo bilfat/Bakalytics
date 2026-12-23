@@ -35,7 +35,7 @@ export function fmtHourDecimal(h: number | null | undefined): string {
   const totalMin = Math.round(h * 60) % (24 * 60);
   const hh = Math.floor(totalMin / 60);
   const mm = totalMin % 60;
-  return `${String(hh).padStart(2, "0")}.${String(mm).padStart(2, "0")}`;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
 }
 
 export function fmtDateId(isoDate: string | null | undefined): string {
@@ -43,6 +43,24 @@ export function fmtDateId(isoDate: string | null | undefined): string {
   const parts = isoDate.slice(0, 10).split("-");
   if (parts.length !== 3) return isoDate;
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+export function fmtDateTime24(raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const text = raw.trim();
+  // Match MM/DD/YYYY H:MM or MM/DD/YYYY HH:MM(:SS)
+  const us = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})/);
+  if (us) {
+    const [, mm, dd, yyyy, hh, min] = us;
+    return `${dd.padStart(2, "0")}/${mm.padStart(2, "0")}/${yyyy} ${hh.padStart(2, "0")}:${min}`;
+  }
+  // Match YYYY-MM-DD[T ]HH:MM
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})/);
+  if (iso) {
+    const [, yyyy, mm, dd, hh, min] = iso;
+    return `${dd}/${mm}/${yyyy} ${hh.padStart(2, "0")}:${min}`;
+  }
+  return text;
 }
 
 export function algLabel(id: string): string {

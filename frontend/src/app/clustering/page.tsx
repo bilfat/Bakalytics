@@ -21,6 +21,7 @@ import {
 } from "recharts";
 import { PageEnter, ResultReveal } from "@/components/MotionPrimitives";
 import { ProductPicker } from "@/components/ProductPicker";
+import { Time24Select } from "@/components/Time24Select";
 import {
   ApiClientError,
   apiGet,
@@ -32,6 +33,7 @@ import {
   algColor,
   algGradient,
   algLabel,
+  fmtDateTime24,
   fmtDec2,
   fmtDec4,
   fmtInt,
@@ -433,7 +435,7 @@ function ClusteringInner() {
                             <p style={{ fontSize: "0.8rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
                               Contoh struk:{" "}
                               {p.sample_transactions
-                                .map((s) => `#${s.transaction_id} (${s.jumlah_item} item, ${s.date_time})`)
+                                .map((s) => `#${s.transaction_id} (${s.jumlah_item} item, ${fmtDateTime24(s.date_time)})`)
                                 .join(" • ")}
                             </p>
                           )}
@@ -475,15 +477,13 @@ function ClusteringInner() {
               </div>
               <div>
                 <label className="fieldLabel" htmlFor="cl-jam">
-                  Jam pembelian (format 24 jam)
+                  Jam pembelian (format 24 jam, WIB/00–23)
                 </label>
-                <input
+                <Time24Select
                   id="cl-jam"
-                  type="time"
-                  required
-                  className="inputControl"
                   value={jam}
-                  onChange={(e) => setJam(e.target.value)}
+                  onChange={setJam}
+                  ariaLabel="Jam pembelian 24 jam"
                 />
               </div>
               {manualErr && (
@@ -579,14 +579,13 @@ function ClusteringInner() {
 
             <div style={{ marginBottom: 14 }}>
               <label className="fieldLabel" htmlFor="cart-jam">
-                Jam pembelian (format 24 jam)
+                Jam pembelian (format 24 jam, 00–23)
               </label>
-              <input
+              <Time24Select
                 id="cart-jam"
-                type="time"
-                className="inputControl"
                 value={cartJam}
-                onChange={(e) => setCartJam(e.target.value)}
+                onChange={setCartJam}
+                ariaLabel="Jam pembelian keranjang 24 jam"
               />
             </div>
 
