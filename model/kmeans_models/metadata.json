@@ -1,0 +1,13 @@
+{
+  "model": "K-Means",
+  "k": 3,
+  "features": [
+    "jumlah_item",
+    "jam_transaksi"
+  ],
+  "clusters": [
+    "Pagi item sedikit",
+    "Siang item banyak",
+    "Sore item sedikit"
+  ]
+}

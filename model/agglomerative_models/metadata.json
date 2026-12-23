@@ -1,0 +1,38 @@
+{
+  "model": "AgglomerativeClustering",
+  "linkage": "ward",
+  "n_clusters": 3,
+  "features": [
+    "jumlah_item",
+    "jam_transaksi"
+  ],
+  "n_transactions": 9465,
+  "cluster_sizes": {
+    "0": 2090,
+    "1": 4662,
+    "2": 2713
+  },
+  "cluster_profile": {
+    "0": {
+      "jumlah_item": 4.09,
+      "jam_transaksi": 12.25,
+      "Jumlah Transaksi": 2090.0,
+      "Rata-rata Jenis Item": 3.56,
+      "Persentase Weekend": 43.16
+    },
+    "1": {
+      "jumlah_item": 1.72,
+      "jam_transaksi": 14.23,
+      "Jumlah Transaksi": 4662.0,
+      "Rata-rata Jenis Item": 1.64,
+      "Persentase Weekend": 33.5
+    },
+    "2": {
+      "jumlah_item": 1.45,
+      "jam_transaksi": 10.22,
+      "Jumlah Transaksi": 2713.0,
+      "Rata-rata Jenis Item": 1.4,
+      "Persentase Weekend": 31.55
+    }
+  }
+}

@@ -1,0 +1,517 @@
+"""Batch upload parser, SHA-256 preview digest, validator, and runner."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from typing import Any
+
+import pandas as pd
+
+from app.errors import ApiError
+from app.services.association_service import AssociationService
+from app.services.clustering_service import (
+    ClusteringService,
+    format_decimal_hour,
+    parse_positive_int,
+    parse_time_to_decimal,
+)
+from app.services.dataset_repo import DatasetRepository
+from app.services.export_service import export_csv_bytes, export_xlsx_bytes
+
+
+CLUSTERING_TEMPLATE_COLS = ["transaction_id", "product", "quantity", "date_time"]
+ASSOCIATION_TEMPLATE_COLS = ["transaction_id", "products"]
+
+
+def compute_preview_digest(
+    task: str,
+    algorithms: list[str],
+    rows_canonical: list[dict[str, Any]],
+) -> str:
+    payload = {
+        "task": task,
+        "algorithms": sorted(algorithms),
+        "rows": rows_canonical,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read_uploaded_table(file_bytes: bytes, filename: str, max_bytes: int, max_rows: int) -> pd.DataFrame:
+    if len(file_bytes) == 0:
+        raise ApiError("EMPTY_FILE", "File upload kosong.", status=422)
+    if len(file_bytes) > max_bytes:
+        raise ApiError(
+            "FILE_TOO_LARGE",
+            f"Ukuran file melebihi batas {max_bytes // (1024 * 1024)} MiB.",
+            status=413,
+            details={"max_bytes": max_bytes, "actual_bytes": len(file_bytes)},
+        )
+
+    lower = (filename or "").lower()
+    try:
+        if lower.endswith(".csv"):
+            # Force string dtype everywhere to preserve leading zeros in transaction_id (UT-17)
+            df = pd.read_csv(io.BytesIO(file_bytes), dtype=str, keep_default_na=False)
+        elif lower.endswith(".xlsx"):
+            df = pd.read_excel(io.BytesIO(file_bytes), dtype=str, keep_default_na=False, engine="openpyxl")
+        else:
+            raise ApiError(
+                "UNSUPPORTED_FILE_TYPE",
+                "Format file tidak didukung. Gunakan .csv atau .xlsx.",
+                status=422,
+            )
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError(
+            "INVALID_FILE_CONTENT",
+            f"File tidak dapat dibaca: {exc}",
+            status=422,
+        ) from exc
+
+    if len(df) > max_rows:
+        raise ApiError(
+            "TOO_MANY_ROWS",
+            f"Jumlah baris melebihi batas maksimal {max_rows:,} baris.",
+            status=422,
+            details={"max_rows": max_rows, "actual_rows": len(df)},
+        )
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    return df
+
+
+def generate_template(task: str, fmt: str = "csv") -> tuple[bytes, str, str]:
+    if task == "clustering":
+        cols = CLUSTERING_TEMPLATE_COLS
+        sample = [
+            {
+                "transaction_id": "00101",
+                "product": "Coffee",
+                "quantity": 1,
+                "date_time": "2017-03-01T09:15:00",
+            },
+            {
+                "transaction_id": "00101",
+                "product": "Pastry",
+                "quantity": 1,
+                "date_time": "2017-03-01T09:15:00",
+            },
+            {
+                "transaction_id": "00102",
+                "product": "Bread",
+                "quantity": 2,
+                "date_time": "2017-03-01T14:30:00",
+            },
+        ]
+        base = "bakalytics_clustering_template"
+    elif task == "association":
+        cols = ASSOCIATION_TEMPLATE_COLS
+        sample = [
+            {"transaction_id": "00101", "products": "Toast, Cake"},
+            {"transaction_id": "00102", "products": "Coke"},
+            {"transaction_id": "00103", "products": "Toast, Coke"},
+        ]
+        base = "bakalytics_association_template"
+    else:
+        raise ApiError("INVALID_TASK", "Parameter task harus 'clustering' atau 'association'.", status=400)
+
+    if fmt == "xlsx":
+        return (
+            export_xlsx_bytes(sample, sheet_name="Template", columns=cols),
+            f"{base}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    return (
+        export_csv_bytes(sample, columns=cols),
+        f"{base}.csv",
+        "text/csv; charset=utf-8",
+    )
+
+
+class BatchService:
+    def __init__(
+        self,
+        dataset_repo: DatasetRepository,
+        clustering_service: ClusteringService,
+        association_service: AssociationService,
+        max_bytes: int,
+        max_rows: int,
+    ) -> None:
+        self.dataset_repo = dataset_repo
+        self.clustering_service = clustering_service
+        self.association_service = association_service
+        self.max_bytes = max_bytes
+        self.max_rows = max_rows
+
+    def preview_clustering(
+        self, file_bytes: bytes, filename: str, algorithms: list[str]
+    ) -> dict[str, Any]:
+        df = read_uploaded_table(file_bytes, filename, self.max_bytes, self.max_rows)
+        missing = [c for c in CLUSTERING_TEMPLATE_COLS if c not in df.columns]
+        if missing:
+            raise ApiError(
+                "MISSING_COLUMNS",
+                f"Kolom wajib belum lengkap: {', '.join(missing)}.",
+                status=422,
+                details={"required": CLUSTERING_TEMPLATE_COLS, "missing": missing},
+            )
+
+        errors: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
+        grouped: dict[str, dict[str, Any]] = {}
+        canonical_rows: list[dict[str, Any]] = []
+
+        for row_idx, row in enumerate(df.to_dict(orient="records"), start=2):
+            tid = str(row.get("transaction_id", "")).strip()
+            product = str(row.get("product", "")).strip()
+            raw_qty = str(row.get("quantity", "")).strip()
+            raw_dt = str(row.get("date_time", "")).strip()
+
+            if not tid:
+                errors.append({"row": row_idx, "field": "transaction_id", "message": "transaction_id kosong."})
+                continue
+            if not product:
+                errors.append({"row": row_idx, "transaction_id": tid, "field": "product", "message": "Nama produk kosong."})
+                continue
+            try:
+                qty = parse_positive_int(raw_qty, "quantity")
+            except ValueError as exc:
+                errors.append({"row": row_idx, "transaction_id": tid, "field": "quantity", "message": str(exc)})
+                continue
+            try:
+                jam_dec = parse_time_to_decimal(raw_dt)
+            except ValueError as exc:
+                errors.append({"row": row_idx, "transaction_id": tid, "field": "date_time", "message": str(exc)})
+                continue
+
+            canonical_rows.append(
+                {
+                    "transaction_id": tid,
+                    "product": product,
+                    "quantity": qty,
+                    "jam_decimal": round(jam_dec, 6),
+                }
+            )
+
+            entry = grouped.get(tid)
+            if entry is None:
+                grouped[tid] = {
+                    "transaction_id": tid,
+                    "jumlah_item": qty,
+                    "jam_decimal": jam_dec,
+                    "date_time_raw": raw_dt,
+                    "products": [product],
+                    "line_count": 1,
+                }
+            else:
+                if abs(entry["jam_decimal"] - jam_dec) > 1e-6:
+                    errors.append(
+                        {
+                            "row": row_idx,
+                            "transaction_id": tid,
+                            "field": "date_time",
+                            "message": (
+                                f"Waktu transaksi konflik pada ID '{tid}' "
+                                f"({entry['date_time_raw']} vs {raw_dt})."
+                            ),
+                        }
+                    )
+                entry["jumlah_item"] += qty
+                entry["products"].append(product)
+                entry["line_count"] += 1
+
+        # Out-of-range warning check (> 11) per Decision #3
+        train_max = self.clustering_service.train_item_max
+        transactions_preview: list[dict[str, Any]] = []
+        for entry in grouped.values():
+            if entry["jumlah_item"] > train_max:
+                warnings.append(
+                    {
+                        "code": "OUT_OF_TRAINING_RANGE",
+                        "transaction_id": entry["transaction_id"],
+                        "message": (
+                            f"Transaksi '{entry['transaction_id']}' memiliki jumlah_item={entry['jumlah_item']} "
+                            f"(di luar rentang pelatihan 1–{train_max})."
+                        ),
+                    }
+                )
+            transactions_preview.append(
+                {
+                    "transaction_id": entry["transaction_id"],
+                    "jumlah_item": entry["jumlah_item"],
+                    "unique_items": len({p.lower() for p in entry["products"]}),
+                    "jam_transaksi": entry["jam_decimal"],
+                    "jam_display": format_decimal_hour(entry["jam_decimal"]),
+                    "line_count": entry["line_count"],
+                    "products_preview": ", ".join(entry["products"][:5]),
+                    "out_of_range": entry["jumlah_item"] > train_max,
+                }
+            )
+
+        ready = len(errors) == 0 and len(transactions_preview) > 0
+        digest = compute_preview_digest("clustering", algorithms, canonical_rows)
+        return {
+            "ready": ready,
+            "preview_digest": digest,
+            "algorithms": algorithms,
+            "summary": {
+                "total_rows": int(len(df)),
+                "total_transactions": len(transactions_preview),
+                "error_count": len(errors),
+                "warning_count": len(warnings),
+            },
+            "sample_transactions": transactions_preview[:25],
+            "errors": errors[:100],
+            "warnings": warnings[:100],
+        }
+
+    def run_clustering(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        algorithms: list[str],
+        expected_digest: str,
+    ) -> dict[str, Any]:
+        preview = self.preview_clustering(file_bytes, filename, algorithms)
+        if not expected_digest or expected_digest != preview["preview_digest"]:
+            raise ApiError(
+                "PREVIEW_DIGEST_MISMATCH",
+                "File atau parameter tidak cocok dengan hasil preview terakhir. Lakukan preview ulang.",
+                status=409,
+                details={"expected_digest": expected_digest, "actual_digest": preview["preview_digest"]},
+            )
+        if not preview["ready"]:
+            raise ApiError(
+                "BATCH_NOT_READY",
+                "File memiliki error validasi sehingga tidak dapat diproses.",
+                status=422,
+                details={"errors": preview["errors"]},
+            )
+
+        # Re-read and group deterministically
+        df = read_uploaded_table(file_bytes, filename, self.max_bytes, self.max_rows)
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in df.to_dict(orient="records"):
+            tid = str(row["transaction_id"]).strip()
+            qty = parse_positive_int(row["quantity"], "quantity")
+            jam_dec = parse_time_to_decimal(row["date_time"])
+            if tid not in grouped:
+                grouped[tid] = {"jumlah_item": qty, "jam_decimal": jam_dec}
+            else:
+                grouped[tid]["jumlah_item"] += qty
+
+        results: list[dict[str, Any]] = []
+        distribution: dict[str, dict[str, int]] = {aid: {} for aid in algorithms}
+        warnings_all: list[dict[str, str]] = []
+
+        for tid, info in grouped.items():
+            pred, w = self.clustering_service.predict(
+                algorithms,
+                {
+                    "mode": "manual",
+                    "jumlah_item": info["jumlah_item"],
+                    "jam_transaksi": info["jam_decimal"],
+                },
+            )
+            warnings_all.extend([{**item, "transaction_id": tid} for item in w])
+            row_out: dict[str, Any] = {
+                "transaction_id": tid,
+                "jumlah_item": info["jumlah_item"],
+                "jam_transaksi": info["jam_decimal"],
+                "jam_display": format_decimal_hour(info["jam_decimal"]),
+                "out_of_range": info["jumlah_item"] > self.clustering_service.train_item_max,
+                "predictions": {},
+            }
+            for aid in algorithms:
+                res = pred["results"].get(aid, {})
+                row_out["predictions"][aid] = res
+                if res.get("status") == "ready":
+                    lbl = res["cluster_label"]
+                    distribution[aid][lbl] = distribution[aid].get(lbl, 0) + 1
+            results.append(row_out)
+
+        return {
+            "preview_digest": preview["preview_digest"],
+            "algorithms": algorithms,
+            "total_transactions": len(results),
+            "distribution": distribution,
+            "results": results,
+            "warnings": warnings_all[:100],
+        }
+
+    def preview_association(
+        self, file_bytes: bytes, filename: str, algorithms: list[str]
+    ) -> dict[str, Any]:
+        df = read_uploaded_table(file_bytes, filename, self.max_bytes, self.max_rows)
+        missing = [c for c in ASSOCIATION_TEMPLATE_COLS if c not in df.columns]
+        if missing:
+            raise ApiError(
+                "MISSING_COLUMNS",
+                f"Kolom wajib belum lengkap: {', '.join(missing)}.",
+                status=422,
+                details={"required": ASSOCIATION_TEMPLATE_COLS, "missing": missing},
+            )
+
+        errors: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
+        baskets_preview: list[dict[str, Any]] = []
+        canonical_rows: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for row_idx, row in enumerate(df.to_dict(orient="records"), start=2):
+            tid = str(row.get("transaction_id", "")).strip()
+            raw_products = str(row.get("products", "")).strip()
+
+            if not tid:
+                errors.append({"row": row_idx, "field": "transaction_id", "message": "transaction_id kosong."})
+                continue
+            if tid in seen_ids:
+                errors.append({"row": row_idx, "transaction_id": tid, "field": "transaction_id", "message": f"Duplikat transaction_id '{tid}'."})
+                continue
+            seen_ids.add(tid)
+
+            # Support comma or semicolon separated product list
+            sep = ";" if (";" in raw_products and "," not in raw_products) else ","
+            parts = [p.strip() for p in raw_products.split(sep) if p.strip()]
+            if not parts:
+                errors.append({"row": row_idx, "transaction_id": tid, "field": "products", "message": "Daftar produk kosong."})
+                continue
+
+            unknown_items: list[str] = []
+            no_rule_items: list[str] = []
+            valid_items: list[str] = []
+
+            for p in parts:
+                norm = self.dataset_repo.normalize_real_item(p) if self.dataset_repo.is_ready else None
+                if norm is None:
+                    unknown_items.append(p)
+                else:
+                    valid_items.append(norm)
+                    flags = self.association_service.get_catalog_flags(norm)
+                    if not flags["has_rules"]:
+                        no_rule_items.append(norm)
+
+            if unknown_items:
+                errors.append(
+                    {
+                        "row": row_idx,
+                        "transaction_id": tid,
+                        "field": "products",
+                        "message": (
+                            f"Produk tidak dikenali pada katalog 93 produk terverifikasi: "
+                            f"{', '.join(unknown_items)}."
+                        ),
+                        "unknown_products": unknown_items,
+                    }
+                )
+            elif no_rule_items:
+                warnings.append(
+                    {
+                        "code": "ITEMS_WITHOUT_RULES",
+                        "transaction_id": tid,
+                        "message": (
+                            f"Produk valid tanpa aturan pada min_confidence=0,30: "
+                            f"{', '.join(no_rule_items)}. Tetap dapat diproses."
+                        ),
+                    }
+                )
+
+            canonical_rows.append({"transaction_id": tid, "products": sorted({p.lower() for p in parts})})
+            baskets_preview.append(
+                {
+                    "transaction_id": tid,
+                    "products": valid_items if not unknown_items else parts,
+                    "unknown_products": unknown_items,
+                    "no_rule_products": no_rule_items,
+                }
+            )
+
+        ready = len(errors) == 0 and len(baskets_preview) > 0
+        digest = compute_preview_digest("association", algorithms, canonical_rows)
+        return {
+            "ready": ready,
+            "preview_digest": digest,
+            "algorithms": algorithms,
+            "summary": {
+                "total_rows": int(len(df)),
+                "total_baskets": len(baskets_preview),
+                "error_count": len(errors),
+                "warning_count": len(warnings),
+            },
+            "sample_baskets": baskets_preview[:25],
+            "errors": errors[:100],
+            "warnings": warnings[:100],
+        }
+
+    def run_association(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        algorithms: list[str],
+        expected_digest: str,
+        min_support: float = 0.0,
+        min_confidence: float = 0.0,
+        min_lift: float = 0.0,
+        top_k: int = 5,
+    ) -> dict[str, Any]:
+        preview = self.preview_association(file_bytes, filename, algorithms)
+        if not expected_digest or expected_digest != preview["preview_digest"]:
+            raise ApiError(
+                "PREVIEW_DIGEST_MISMATCH",
+                "File atau parameter tidak cocok dengan hasil preview terakhir. Lakukan preview ulang.",
+                status=409,
+                details={"expected_digest": expected_digest, "actual_digest": preview["preview_digest"]},
+            )
+        if not preview["ready"]:
+            raise ApiError(
+                "BATCH_NOT_READY",
+                "File memiliki error validasi (produk tidak dikenali/kosong/duplikat).",
+                status=422,
+                details={"errors": preview["errors"]},
+            )
+
+        df = read_uploaded_table(file_bytes, filename, self.max_bytes, self.max_rows)
+        results: list[dict[str, Any]] = []
+        matched_count = 0
+        no_match_count = 0
+
+        for row in df.to_dict(orient="records"):
+            tid = str(row["transaction_id"]).strip()
+            raw_products = str(row["products"]).strip()
+            sep = ";" if (";" in raw_products and "," not in raw_products) else ","
+            parts = [p.strip() for p in raw_products.split(sep) if p.strip()]
+            rec = self.association_service.recommend(
+                algorithms=algorithms,
+                products=parts,
+                min_support=min_support,
+                min_confidence=min_confidence,
+                min_lift=min_lift,
+                top_k=top_k,
+            )
+            if rec["status"] == "matched":
+                matched_count += 1
+            else:
+                no_match_count += 1
+            results.append(
+                {
+                    "transaction_id": tid,
+                    "input_products": rec["input_products"],
+                    "status": rec["status"],
+                    "reason": rec["reason"],
+                    "recommendations": rec["recommendations"],
+                }
+            )
+
+        return {
+            "preview_digest": preview["preview_digest"],
+            "algorithms": algorithms,
+            "summary": {
+                "total_baskets": len(results),
+                "matched": matched_count,
+                "no_match": no_match_count,
+            },
+            "results": results,
+        }

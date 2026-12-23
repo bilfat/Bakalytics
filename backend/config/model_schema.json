@@ -1,0 +1,794 @@
+{
+  "schema_version": "1.1.0",
+  "audit_date": "2026-12-24",
+  "dataset": {
+    "path": "model/dataset/bakery_sales_revised.csv",
+    "rows": 20507,
+    "unique_transactions_all": 9465,
+    "unique_transactions_no_adjustment": 9464,
+    "unique_items_all": 94,
+    "unique_items_no_adjustment": 93,
+    "nulls": 0,
+    "duplicate_tx_item_pairs": 1620,
+    "tx_with_multiple_timestamps": 0,
+    "date_min": "2016-10-30 09:58:00",
+    "date_max": "2017-04-09 15:04:00",
+    "jumlah_item_min": 1,
+    "jumlah_item_max": 11,
+    "jam_decimal_min": 1.35,
+    "jam_decimal_max": 23.633333333333333
+  },
+  "approved_decisions": [
+    "1. Batch clustering memakai format line-item (transaction_id, product, quantity, date_time), dikelompokkan per transaction_id dengan feature engineering identik (jumlah_item = sum(quantity), jam_transaksi = hour + minute/60).",
+    "2. Katalog asosiasi menampilkan seluruh 93 produk asli terverifikasi tanpa Adjustment dengan penanda ketersediaan aturan; produk valid tanpa aturan tetap diproses; keranjang campuran tetap mengembalikan rekomendasi dari produk yang punya aturan; produk asing/typo ditandai error pada preview.",
+    "3. Input jumlah_item > 11 tetap diproses dengan peringatan bahwa transaksi berada di luar rentang data pelatihan (1–11).",
+    "4. Nama cluster AH dipertahankan sesuai label asli model (Cluster 0, Cluster 1, Cluster 2) dengan interpretasi berbasis statistik aktual setiap cluster.",
+    "5. Verifikasi memakai keempat notebook asli dan seluruh artefak model/dataset yang tersedia; tidak melakukan training ulang atau mengganti artefak tanpa persetujuan.",
+    "6. Seluruh temuan dan hasil verifikasi didokumentasikan di docs/MODEL_AUDIT.md."
+  ],
+  "clustering": {
+    "features": {
+      "jumlah_item": {
+        "train_min": 1,
+        "train_max": 11,
+        "warn_above": 11,
+        "definition": "total_line_item_quantity_per_transaction"
+      },
+      "jam_transaksi": {
+        "format": "HH:MM",
+        "min": "00:00",
+        "max": "23:59",
+        "definition": "hour + minute / 60.0"
+      }
+    },
+    "shared_preprocessing": {
+      "scaler": "StandardScaler",
+      "scaler_identical_across_models": true,
+      "alignment_1to1_with_dataset": true,
+      "max_align_diff_item": 1.7763568394002505e-15,
+      "max_align_diff_hour": 3.552713678800501e-15,
+      "params": {
+        "feature_names_in": [
+          "jumlah_item",
+          "jam_transaksi"
+        ],
+        "n_samples_seen": 9465,
+        "mean": [
+          2.1666138404648705,
+          12.64447437929213
+        ],
+        "var": [
+          1.6932118302785946,
+          5.725349992256064
+        ],
+        "scale": [
+          1.3012347329665752,
+          2.3927703592814886
+        ]
+      }
+    },
+    "crosstab_km_vs_ah": {
+      "0": {
+        "0": 548,
+        "1": 1092,
+        "2": 2713
+      },
+      "1": {
+        "0": 0,
+        "1": 3121,
+        "2": 0
+      },
+      "2": {
+        "0": 1542,
+        "1": 449,
+        "2": 0
+      }
+    },
+    "models": {
+      "kmeans": {
+        "dir": "kmeans_models",
+        "scaler_file": "scaler.joblib",
+        "model_file": "kmeans.joblib",
+        "notebook_file": "KMeans.ipynb",
+        "display_name": "K-Means",
+        "features": [
+          "jumlah_item",
+          "jam_transaksi"
+        ],
+        "inference_strategy": "kmeans_centroid",
+        "cluster_labels": {
+          "0": "Pagi item sedikit",
+          "1": "Sore item sedikit",
+          "2": "Siang item banyak"
+        },
+        "label_correction_note": "Terbukti oleh KMeans.ipynb Cell 56: Cluster 0 = pagi item sedikit (1,63 item, 10:45), Cluster 1 = sore item sedikit (1,65 item, 15:02), Cluster 2 = siang/banyak item (4,15 item, 13:02). Indeks 1 dan 2 di model/kmeans_models/metadata.json tertukar dan dikoreksi di config backend tanpa mengubah file asli.",
+        "params": {
+          "algorithm": "lloyd",
+          "copy_x": true,
+          "init": "k-means++",
+          "max_iter": 300,
+          "n_clusters": 3,
+          "n_init": 10,
+          "random_state": 42,
+          "tol": 0.0001,
+          "verbose": 0
+        },
+        "metrics": {
+          "inertia": 7161.282154553726,
+          "n_iter": 10,
+          "silhouette": 0.4186188458650628,
+          "davies_bouldin": 0.8199963721227418,
+          "calinski_harabasz": 7774.861917205398
+        },
+        "k_evaluation": [
+          {
+            "k": 2,
+            "inertia": 12038.121,
+            "silhouette": 0.373,
+            "davies_bouldin": 1.148,
+            "calinski_harabasz": 5417.796
+          },
+          {
+            "k": 3,
+            "inertia": 7161.282,
+            "silhouette": 0.419,
+            "davies_bouldin": 0.82,
+            "calinski_harabasz": 7774.862
+          },
+          {
+            "k": 4,
+            "inertia": 5685.438,
+            "silhouette": 0.415,
+            "davies_bouldin": 0.864,
+            "calinski_harabasz": 7346.652
+          },
+          {
+            "k": 5,
+            "inertia": 4592.944,
+            "silhouette": 0.373,
+            "davies_bouldin": 0.926,
+            "calinski_harabasz": 7382.583
+          },
+          {
+            "k": 6,
+            "inertia": 3697.684,
+            "silhouette": 0.396,
+            "davies_bouldin": 0.848,
+            "calinski_harabasz": 7793.773
+          },
+          {
+            "k": 7,
+            "inertia": 3278.909,
+            "silhouette": 0.363,
+            "davies_bouldin": 0.93,
+            "calinski_harabasz": 7524.386
+          },
+          {
+            "k": 8,
+            "inertia": 2922.047,
+            "silhouette": 0.386,
+            "davies_bouldin": 0.866,
+            "calinski_harabasz": 7401.407
+          },
+          {
+            "k": 9,
+            "inertia": 2576.244,
+            "silhouette": 0.415,
+            "davies_bouldin": 0.842,
+            "calinski_harabasz": 7503.321
+          }
+        ],
+        "profiles": [
+          {
+            "cluster_id": 0,
+            "count": 4353,
+            "share": 0.45990491283676704,
+            "center_jumlah_item": 1.6314095194297527,
+            "center_jam_transaksi": 10.74453514217828,
+            "mean_jumlah_item": 1.6326671261199173,
+            "mean_jam_transaksi": 10.745198713530899,
+            "min_jumlah_item": 1,
+            "max_jumlah_item": 3,
+            "min_jam_transaksi": 1.3499999999999996,
+            "max_jam_transaksi": 12.9,
+            "mean_unique_items": 1.5460601883758327,
+            "weekend_share": 0.33425223983459684,
+            "period_day_share": {
+              "morning": 0.8058810016080864,
+              "afternoon": 0.19411899839191363,
+              "evening": 0.0,
+              "night": 0.0
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "1",
+                "date_time": "10/30/2016 9:58",
+                "jumlah_item": 1,
+                "items": [
+                  "Bread"
+                ]
+              },
+              {
+                "transaction_id": "2",
+                "date_time": "10/30/2016 10:05",
+                "jumlah_item": 2,
+                "items": [
+                  "Scandinavian",
+                  "Scandinavian"
+                ]
+              },
+              {
+                "transaction_id": "3",
+                "date_time": "10/30/2016 10:07",
+                "jumlah_item": 3,
+                "items": [
+                  "Hot chocolate",
+                  "Jam",
+                  "Cookies"
+                ]
+              }
+            ],
+            "label": "Pagi item sedikit",
+            "mean_jam_display": "10:45",
+            "stats_summary": "Rata-rata 1,63 item (1,55 jenis unik), sekitar pukul 10:45, akhir pekan 33,4%,",
+            "label_source": "audit_corrected_mapping"
+          },
+          {
+            "cluster_id": 1,
+            "count": 3121,
+            "share": 0.32974115161119916,
+            "center_jumlah_item": 1.6485100929189271,
+            "center_jam_transaksi": 15.043452953113315,
+            "mean_jumlah_item": 1.6485100929189362,
+            "mean_jam_transaksi": 15.043452953113318,
+            "min_jumlah_item": 1,
+            "max_jumlah_item": 3,
+            "min_jam_transaksi": 12.9,
+            "max_jam_transaksi": 23.633333333333333,
+            "mean_unique_items": 1.5866709388016662,
+            "weekend_share": 0.32457545658442805,
+            "period_day_share": {
+              "morning": 0.0,
+              "afternoon": 0.9237423902595322,
+              "evening": 0.07241268824094842,
+              "night": 0.003844921499519385
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "59",
+                "date_time": "10/30/2016 13:02",
+                "jumlah_item": 1,
+                "items": [
+                  "Tea"
+                ]
+              },
+              {
+                "transaction_id": "61",
+                "date_time": "10/30/2016 13:15",
+                "jumlah_item": 1,
+                "items": [
+                  "Coffee"
+                ]
+              },
+              {
+                "transaction_id": "63",
+                "date_time": "10/30/2016 13:33",
+                "jumlah_item": 1,
+                "items": [
+                  "Coffee"
+                ]
+              }
+            ],
+            "label": "Sore item sedikit",
+            "mean_jam_display": "15:03",
+            "stats_summary": "Rata-rata 1,65 item (1,59 jenis unik), sekitar pukul 15:03, akhir pekan 32,5%,",
+            "label_source": "audit_corrected_mapping"
+          },
+          {
+            "cluster_id": 2,
+            "count": 1991,
+            "share": 0.2103539355520338,
+            "center_jumlah_item": 4.143859649122776,
+            "center_jam_transaksi": 13.033258145363408,
+            "mean_jumlah_item": 4.146157709693621,
+            "mean_jam_transaksi": 13.036405491377867,
+            "min_jumlah_item": 3,
+            "max_jumlah_item": 11,
+            "min_jam_transaksi": 8.066666666666666,
+            "max_jam_transaksi": 19.066666666666666,
+            "mean_unique_items": 3.6187845303867405,
+            "weekend_share": 0.42792566549472627,
+            "period_day_share": {
+              "morning": 0.29884480160723254,
+              "afternoon": 0.6835760924158715,
+              "evening": 0.01757910597689603,
+              "night": 0.0
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "7",
+                "date_time": "10/30/2016 10:19",
+                "jumlah_item": 4,
+                "items": [
+                  "Medialuna",
+                  "Pastry",
+                  "Coffee",
+                  "Tea"
+                ]
+              },
+              {
+                "transaction_id": "12",
+                "date_time": "10/30/2016 10:30",
+                "jumlah_item": 5,
+                "items": [
+                  "Jam",
+                  "Coffee",
+                  "Tartine",
+                  "Pastry",
+                  "Tea"
+                ]
+              },
+              {
+                "transaction_id": "21",
+                "date_time": "10/30/2016 10:49",
+                "jumlah_item": 4,
+                "items": [
+                  "Coffee",
+                  "Coffee",
+                  "Medialuna",
+                  "Bread"
+                ]
+              }
+            ],
+            "label": "Siang item banyak",
+            "mean_jam_display": "13:02",
+            "stats_summary": "Rata-rata 4,15 item (3,62 jenis unik), sekitar pukul 13:02, akhir pekan 42,8%,",
+            "label_source": "audit_corrected_mapping"
+          }
+        ]
+      },
+      "agglomerative": {
+        "dir": "agglomerative_models",
+        "scaler_file": "scaler.joblib",
+        "model_file": "agglomerative.joblib",
+        "reference_file": "agglo_reference.joblib",
+        "notebook_file": "HAC.ipynb",
+        "display_name": "Agglomerative Hierarchical",
+        "features": [
+          "jumlah_item",
+          "jam_transaksi"
+        ],
+        "inference_strategy": "nearest_neighbor_reference",
+        "cluster_labels": {
+          "0": "Cluster 0",
+          "1": "Cluster 1",
+          "2": "Cluster 2"
+        },
+        "label_correction_note": "Nama cluster dipertahankan sesuai ID asli model (Cluster 0, Cluster 1, Cluster 2) dengan interpretasi karakteristik statistik dari HAC.ipynb Cell 53–57.",
+        "params": {
+          "compute_distances": false,
+          "compute_full_tree": "auto",
+          "connectivity": null,
+          "distance_threshold": null,
+          "linkage": "ward",
+          "memory": null,
+          "metric": "euclidean",
+          "n_clusters": 3
+        },
+        "metrics": {
+          "silhouette": 0.36275449912511404,
+          "davies_bouldin": 0.9141343353467758,
+          "calinski_harabasz": 6338.58944661726
+        },
+        "k_evaluation": [
+          {
+            "k": 2,
+            "silhouette": 0.377,
+            "davies_bouldin": 1.114,
+            "calinski_harabasz": 4332.907
+          },
+          {
+            "k": 3,
+            "silhouette": 0.363,
+            "davies_bouldin": 0.914,
+            "calinski_harabasz": 6338.589
+          },
+          {
+            "k": 4,
+            "silhouette": 0.371,
+            "davies_bouldin": 0.847,
+            "calinski_harabasz": 6030.393
+          },
+          {
+            "k": 5,
+            "silhouette": 0.348,
+            "davies_bouldin": 0.994,
+            "calinski_harabasz": 6661.855
+          },
+          {
+            "k": 6,
+            "silhouette": 0.345,
+            "davies_bouldin": 0.857,
+            "calinski_harabasz": 6532.859
+          },
+          {
+            "k": 7,
+            "silhouette": 0.371,
+            "davies_bouldin": 0.846,
+            "calinski_harabasz": 6371.225
+          },
+          {
+            "k": 8,
+            "silhouette": 0.36,
+            "davies_bouldin": 0.932,
+            "calinski_harabasz": 6277.231
+          },
+          {
+            "k": 9,
+            "silhouette": 0.369,
+            "davies_bouldin": 0.863,
+            "calinski_harabasz": 6390.929
+          }
+        ],
+        "linkage_comparison": [
+          {
+            "linkage": "single",
+            "silhouette": 0.619,
+            "davies_bouldin": 0.24,
+            "calinski_harabasz": 52.856,
+            "cluster_sizes": [
+              9460,
+              1,
+              4
+            ]
+          },
+          {
+            "linkage": "complete",
+            "silhouette": 0.328,
+            "davies_bouldin": 0.865,
+            "calinski_harabasz": 3775.068,
+            "cluster_sizes": [
+              6985,
+              443,
+              2037
+            ]
+          },
+          {
+            "linkage": "average",
+            "silhouette": 0.591,
+            "davies_bouldin": 0.368,
+            "calinski_harabasz": 163.201,
+            "cluster_sizes": [
+              9442,
+              22,
+              1
+            ]
+          },
+          {
+            "linkage": "ward",
+            "silhouette": 0.363,
+            "davies_bouldin": 0.914,
+            "calinski_harabasz": 6338.589,
+            "cluster_sizes": [
+              2090,
+              4662,
+              2713
+            ]
+          }
+        ],
+        "dendrogram_cuts": [
+          {
+            "distance": 100,
+            "clusters": 2
+          },
+          {
+            "distance": 60,
+            "clusters": 3
+          }
+        ],
+        "profiles": [
+          {
+            "cluster_id": 0,
+            "count": 2090,
+            "share": 0.2208135235076598,
+            "center_jumlah_item": 4.091866028708104,
+            "center_jam_transaksi": 12.248078149920255,
+            "mean_jumlah_item": 4.091866028708134,
+            "mean_jam_transaksi": 12.248078149920254,
+            "min_jumlah_item": 3,
+            "max_jumlah_item": 11,
+            "min_jam_transaksi": 8.016666666666667,
+            "max_jam_transaksi": 19.066666666666666,
+            "mean_unique_items": 3.5626794258373207,
+            "weekend_share": 0.43157894736842106,
+            "period_day_share": {
+              "morning": 0.5468899521531101,
+              "afternoon": 0.43636363636363634,
+              "evening": 0.01674641148325359,
+              "night": 0.0
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "3",
+                "date_time": "10/30/2016 10:07",
+                "jumlah_item": 3,
+                "items": [
+                  "Hot chocolate",
+                  "Jam",
+                  "Cookies"
+                ]
+              },
+              {
+                "transaction_id": "5",
+                "date_time": "10/30/2016 10:13",
+                "jumlah_item": 3,
+                "items": [
+                  "Coffee",
+                  "Pastry",
+                  "Bread"
+                ]
+              },
+              {
+                "transaction_id": "6",
+                "date_time": "10/30/2016 10:16",
+                "jumlah_item": 3,
+                "items": [
+                  "Medialuna",
+                  "Pastry",
+                  "Muffin"
+                ]
+              }
+            ],
+            "label": "Cluster 0",
+            "mean_jam_display": "12:15",
+            "stats_summary": "Rata-rata 4,09 item (3,56 jenis unik), sekitar pukul 12:15, akhir pekan 43,2%,",
+            "label_source": "model_original_id"
+          },
+          {
+            "cluster_id": 1,
+            "count": 4662,
+            "share": 0.4925515055467512,
+            "center_jumlah_item": 1.7187902187902118,
+            "center_jam_transaksi": 14.232857857857857,
+            "mean_jumlah_item": 1.7187902187902189,
+            "mean_jam_transaksi": 14.232857857857857,
+            "min_jumlah_item": 1,
+            "max_jumlah_item": 3,
+            "min_jam_transaksi": 11.683333333333334,
+            "max_jam_transaksi": 23.633333333333333,
+            "mean_unique_items": 1.6422136422136422,
+            "weekend_share": 0.33504933504933504,
+            "period_day_share": {
+              "morning": 0.05298155298155298,
+              "afternoon": 0.8959673959673959,
+              "evening": 0.04847704847704848,
+              "night": 0.002574002574002574
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "39",
+                "date_time": "10/30/2016 11:44",
+                "jumlah_item": 1,
+                "items": [
+                  "Scandinavian"
+                ]
+              },
+              {
+                "transaction_id": "41",
+                "date_time": "10/30/2016 11:57",
+                "jumlah_item": 1,
+                "items": [
+                  "Scandinavian"
+                ]
+              },
+              {
+                "transaction_id": "42",
+                "date_time": "10/30/2016 11:57",
+                "jumlah_item": 2,
+                "items": [
+                  "Bread",
+                  "Tea"
+                ]
+              }
+            ],
+            "label": "Cluster 1",
+            "mean_jam_display": "14:14",
+            "stats_summary": "Rata-rata 1,72 item (1,64 jenis unik), sekitar pukul 14:14, akhir pekan 33,5%,",
+            "label_source": "model_original_id"
+          },
+          {
+            "cluster_id": 2,
+            "count": 2713,
+            "share": 0.286634970945589,
+            "center_jumlah_item": 1.453004054552157,
+            "center_jam_transaksi": 10.220377196215752,
+            "mean_jumlah_item": 1.4530040545521563,
+            "mean_jam_transaksi": 10.220377196215752,
+            "min_jumlah_item": 1,
+            "max_jumlah_item": 2,
+            "min_jam_transaksi": 1.3499999999999996,
+            "max_jam_transaksi": 11.816666666666666,
+            "mean_unique_items": 1.3951345374124586,
+            "weekend_share": 0.3155178768890527,
+            "period_day_share": {
+              "morning": 1.0,
+              "afternoon": 0.0,
+              "evening": 0.0,
+              "night": 0.0
+            },
+            "sample_transactions": [
+              {
+                "transaction_id": "1",
+                "date_time": "10/30/2016 9:58",
+                "jumlah_item": 1,
+                "items": [
+                  "Bread"
+                ]
+              },
+              {
+                "transaction_id": "2",
+                "date_time": "10/30/2016 10:05",
+                "jumlah_item": 2,
+                "items": [
+                  "Scandinavian",
+                  "Scandinavian"
+                ]
+              },
+              {
+                "transaction_id": "4",
+                "date_time": "10/30/2016 10:08",
+                "jumlah_item": 1,
+                "items": [
+                  "Muffin"
+                ]
+              }
+            ],
+            "label": "Cluster 2",
+            "mean_jam_display": "10:13",
+            "stats_summary": "Rata-rata 1,45 item (1,40 jenis unik), sekitar pukul 10:13, akhir pekan 31,6%,",
+            "label_source": "model_original_id"
+          }
+        ]
+      }
+    },
+    "verification_notes": [
+      "KMeans.ipynb dan HAC.ipynb memakai preprocessing identik (groupby Transaction -> size & hour + minute/60, N=9.465) dan StandardScaler identik byte-per-byte.",
+      "Alignment 1-to-1 antara X_scaled dan bakery_sales_revised.csv terverifikasi (max diff < 4e-15).",
+      "Ward dipilih pada HAC.ipynb Cell 46 karena ukuran cluster seimbang [2.090, 4.662, 2.713] dan CHI tertinggi (6.338,59), dibanding single/average yang memisahkan pencilan.",
+      "Input jumlah_item > 11 tetap diproses dengan peringatan out-of-range (rentang pelatihan 1–11)."
+    ]
+  },
+  "association": {
+    "methods": {
+      "eclat": {
+        "dir": "eclat",
+        "itemsets_file": "eclat_frequent_itemsets.csv",
+        "rules_file": "eclat_rules.csv",
+        "notebook_file": "docs/ECLAT_Muhammad_Nabil_Al_Fatih.ipynb",
+        "label": "ECLAT",
+        "total_transactions": 9464,
+        "unique_items": 93,
+        "min_support": 0.01,
+        "min_confidence": 0.3,
+        "max_len": 3,
+        "execution_time_seconds": null,
+        "metadata_caveat": "Baris 'Adjustment' dikecualikan sehingga denominator N=9.464 (93 item). Waktu eksekusi mining tidak dicatat pada notebook ECLAT."
+      },
+      "fpgrowth": {
+        "dir": "fpgrowth",
+        "itemsets_file": "fpgrowth_frequent_itemsets.csv",
+        "rules_file": "fpgrowth_rules.csv",
+        "notebook_file": "model/fpgrowth/FpGrowth.ipynb",
+        "label": "FP-Growth",
+        "total_transactions": 9465,
+        "unique_items": 94,
+        "min_support": 0.01,
+        "min_confidence": 0.3,
+        "max_len": 3,
+        "execution_time_seconds": 0.0996,
+        "metadata_caveat": "Terverifikasi di FpGrowth.ipynb Cell 35–46: Cell 38 membuat subset strong_rules (lift ≥ 1,2, 2 aturan), namun Cell 46 mengekspor seluruh 19 aturan (lift 0,7308–1,4724) sambil menulis min_lift=1.2 ke metadata.json. Seluruh 19 aturan dipertahankan apa adanya."
+      }
+    },
+    "comparison": {
+      "eclat_itemsets": 61,
+      "fpgrowth_itemsets": 61,
+      "itemset_size_counts": {
+        "1": 30,
+        "2": 28,
+        "3": 3
+      },
+      "itemset_keys_equal": true,
+      "itemset_max_support_diff": 5.054882538729766e-05,
+      "eclat_rules": 19,
+      "fpgrowth_rules": 19,
+      "rule_keys_equal": true,
+      "rule_max_diffs": {
+        "support": 5.7827499006998795e-06,
+        "confidence": 1.1102230246251565e-16,
+        "lift": 0.00015556592661725155
+      },
+      "fpgrowth_lift_min": 0.7308402041617589,
+      "fpgrowth_lift_max": 1.4724314954330286,
+      "fpgrowth_rules_lift_ge_1_2": 2,
+      "fpgrowth_rules_lift_gt_1": 14,
+      "fpgrowth_rules_lift_lt_1": 5,
+      "frequent_k1_count": 30,
+      "rule_antecedent_item_count": 16,
+      "rule_any_item_count": 17,
+      "frequent_items_without_antecedent_rule": [
+        "Baguette",
+        "Chicken Stew",
+        "Coffee",
+        "Coke",
+        "Farm House",
+        "Fudge",
+        "Hearty & Seasonal",
+        "Jam",
+        "Jammie Dodgers",
+        "Mineral water",
+        "Salad",
+        "Scandinavian",
+        "Tiffin",
+        "Truffles"
+      ],
+      "real_items_not_frequent_count": 63,
+      "eclat_columns": [
+        "antecedents_text",
+        "consequents_text",
+        "support",
+        "confidence",
+        "lift"
+      ],
+      "fpgrowth_columns": [
+        "antecedents",
+        "consequents",
+        "antecedent support",
+        "consequent support",
+        "support",
+        "confidence",
+        "lift",
+        "leverage",
+        "conviction",
+        "zhangs_metric",
+        "Antecedent",
+        "Consequent",
+        "Jumlah_Transaksi"
+      ]
+    },
+    "min_support_experiment": [
+      {
+        "min_support": 0.01,
+        "frequent_itemsets": 61,
+        "rules_min_conf_0_30": 19,
+        "rules_lift_gt_1": 14
+      },
+      {
+        "min_support": 0.02,
+        "frequent_itemsets": 33,
+        "rules_min_conf_0_30": 10,
+        "rules_lift_gt_1": 9
+      },
+      {
+        "min_support": 0.03,
+        "frequent_itemsets": 23,
+        "rules_min_conf_0_30": 5,
+        "rules_lift_gt_1": 4
+      },
+      {
+        "min_support": 0.05,
+        "frequent_itemsets": 11,
+        "rules_min_conf_0_30": 1,
+        "rules_lift_gt_1": 1
+      }
+    ],
+    "verification_notes": [
+      "61 frequent itemsets identik secara himpunan antara ECLAT dan FP-Growth (k=1: 30, k=2: 28, k=3: 3).",
+      "19 aturan asosiasi identik secara pasangan; selisih kecil support/lift berasal dari N=9.464 vs N=9.465.",
+      "FP-Growth di FpGrowth.ipynb (mlxtend 0.23.1, 18.887 baris dedup, min_count=95) mencatat waktu eksekusi mining 0,0996 detik."
+    ]
+  },
+  "unverified_items": [
+    "Benchmark runtime mining untuk ECLAT tidak tercatat pada notebook ECLAT (hanya FP-Growth yang mencatat waktu eksekusi mining 0,0996 detik).",
+    "Dokumen docs/Pekan12-ClusteringDeployment-Compress.pdf tidak berada di dalam workspace repo; agglo_reference.joblib dibuat terpisah pada tahap packaging deployment (HAC.ipynb hanya menyimpan estimator dan scaler)."
+  ]
+}

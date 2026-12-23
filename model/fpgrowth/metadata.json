@@ -1,0 +1,12 @@
+{
+  "model": "FP-Growth",
+  "dataset": "Bakery Sales",
+  "total_transactions": 9465,
+  "unique_items": 94,
+  "min_support": 0.01,
+  "max_len": 3,
+  "min_confidence": 0.3,
+  "min_lift": 1.2,
+  "total_frequent_itemsets": 61,
+  "total_rules": 19
+}

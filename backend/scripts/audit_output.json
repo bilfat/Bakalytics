@@ -1,0 +1,547 @@
+﻿{
+  "hashes": {
+    "model/agglomerative_models/agglo_reference.joblib": {
+      "bytes": 227682,
+      "sha256": "4f8d44a654739ef6c48a965094b010eb14884b06717817b5005497e1815931a0"
+    },
+    "model/agglomerative_models/agglomerative.joblib": {
+      "bytes": 227791,
+      "sha256": "fed589b2c451f3574b85d5915f46b3ab1bf7423d5e0955dbe74d9031f12ab335"
+    },
+    "model/agglomerative_models/HAC.ipynb": {
+      "bytes": 469853,
+      "sha256": "bef8d209c8d910b0b4e7092b79b242353eb9f794e1a9c1ae9f96487a60757b3e"
+    },
+    "model/agglomerative_models/metadata.json": {
+      "bytes": 798,
+      "sha256": "23661dc78a780b0f2c54c5b7b294a2e44dc7c55b5480628d781bd44cb9cb7d50"
+    },
+    "model/agglomerative_models/scaler.joblib": {
+      "bytes": 951,
+      "sha256": "69745b4dac9db3f7d5a5168587fecce6c2ff5f10bb3895d113fec36b3bf58cf4"
+    },
+    "model/dataset/bakery_sales_revised.csv": {
+      "bytes": 954099,
+      "sha256": "5f7e0af51f4bf985f0d2ac2e35209c94d2426726993b98d1c2e9d8bc145860ee"
+    },
+    "model/eclat/ECLAT.py": {
+      "bytes": 27396,
+      "sha256": "c1f40ce179583eec8e0820066e79dc78ef7a7b38ba9e5941c740933607b80160"
+    },
+    "model/eclat/eclat_frequent_itemsets.csv": {
+      "bytes": 2207,
+      "sha256": "7967f376d53dedaeb46df9f3421edd86c9cfb5a9f09510ed1e4c1e21dc407427"
+    },
+    "model/eclat/eclat_rules.csv": {
+      "bytes": 1472,
+      "sha256": "ac591f5e88e9471ce8c2e8ac49e6ece67daa245cca795699b110089151495294"
+    },
+    "model/eclat/metadata.json": {
+      "bytes": 119,
+      "sha256": "4adbcc4dcb232f393387aa0d08e9786872be4652328bfdc6003ca2bd7e430ba6"
+    },
+    "model/fpgrowth/FpGrowth.ipynb": {
+      "bytes": 461262,
+      "sha256": "a6d20747da530c776532c03074ac50c1ccc6181af7b3317511787f6029b7f40e"
+    },
+    "model/fpgrowth/fpgrowth_frequent_itemsets.csv": {
+      "bytes": 3461,
+      "sha256": "bfc89bfb57941c3b75134ec7d10bd6bd2244566269fadfc5e388b2d2bbc87290"
+    },
+    "model/fpgrowth/fpgrowth_rules.csv": {
+      "bytes": 4429,
+      "sha256": "cc5ba3a2b790cfc8ee6de19a4cdf79fc6f9c3440ae6f92f4d5bd419be27b16ab"
+    },
+    "model/fpgrowth/metadata.json": {
+      "bytes": 244,
+      "sha256": "10d47780f94385211044810d8ee9f854e224dd9053161194b5bbf7c5dd9a22a6"
+    },
+    "model/kmeans_models/KMeans.ipynb": {
+      "bytes": 525487,
+      "sha256": "fe2ab0ad9f873126df2d88f24fd4ac1f9cfb937d7f91278ff29417c2ae36e931"
+    },
+    "model/kmeans_models/kmeans.joblib": {
+      "bytes": 38635,
+      "sha256": "868caa2b8a377331c0e9531a576d98a4a15d0afdacb49e0bc087ebfa46880326"
+    },
+    "model/kmeans_models/metadata.json": {
+      "bytes": 189,
+      "sha256": "f081687381955322e7974767192f345f59d2f775f27d57159d09ca8945550454"
+    },
+    "model/kmeans_models/scaler.joblib": {
+      "bytes": 951,
+      "sha256": "69745b4dac9db3f7d5a5168587fecce6c2ff5f10bb3895d113fec36b3bf58cf4"
+    }
+  },
+  "dataset": {
+    "path": "model/dataset/bakery_sales_revised.csv",
+    "rows": 20507,
+    "unique_transactions_all": 9465,
+    "unique_transactions_no_adjustment": 9464,
+    "unique_items_all": 94,
+    "unique_items_no_adjustment": 93,
+    "nulls": 0,
+    "duplicate_tx_item_pairs": 1620,
+    "tx_with_multiple_timestamps": 0,
+    "date_min": "2016-10-30 09:58:00",
+    "date_max": "2017-04-09 15:04:00",
+    "jumlah_item_min": 1,
+    "jumlah_item_max": 11,
+    "jam_decimal_min": 1.35,
+    "jam_decimal_max": 23.633333333333333
+  },
+  "sklearn_versions": {
+    "km_scaler": null,
+    "km_model": null,
+    "ah_scaler": null,
+    "ah_model": null
+  },
+  "scaler_identical": true,
+  "scaler_params": {
+    "feature_names_in": [
+      "jumlah_item",
+      "jam_transaksi"
+    ],
+    "n_samples_seen": 9465,
+    "mean": [
+      2.1666138404648705,
+      12.64447437929213
+    ],
+    "var": [
+      1.6932118302785946,
+      5.725349992256064
+    ],
+    "scale": [
+      1.3012347329665752,
+      2.3927703592814886
+    ]
+  },
+  "alignment_1to1_with_dataset": true,
+  "max_align_diff_item": 1.7763568394002505e-15,
+  "max_align_diff_hour": 3.552713678800501e-15,
+  "ah_labels_match_estimator": true,
+  "km_labels_match_predict": true,
+  "kmeans_params": {
+    "algorithm": "lloyd",
+    "copy_x": true,
+    "init": "k-means++",
+    "max_iter": 300,
+    "n_clusters": 3,
+    "n_init": 10,
+    "random_state": 42,
+    "tol": 0.0001,
+    "verbose": 0
+  },
+  "agglomerative_params": {
+    "compute_distances": false,
+    "compute_full_tree": "auto",
+    "connectivity": null,
+    "distance_threshold": null,
+    "linkage": "ward",
+    "memory": null,
+    "metric": "euclidean",
+    "n_clusters": 3
+  },
+  "kmeans_metrics": {
+    "inertia": 7161.282154553726,
+    "n_iter": 10,
+    "silhouette": 0.4186188458650628,
+    "davies_bouldin": 0.8199963721227418,
+    "calinski_harabasz": 7774.861917205398
+  },
+  "agglomerative_metrics": {
+    "silhouette": 0.36275449912511404,
+    "davies_bouldin": 0.9141343353467758,
+    "calinski_harabasz": 6338.58944661726
+  },
+  "kmeans_profiles": [
+    {
+      "cluster_id": 0,
+      "count": 4353,
+      "share": 0.45990491283676704,
+      "center_jumlah_item": 1.6314095194297527,
+      "center_jam_transaksi": 10.74453514217828,
+      "mean_jumlah_item": 1.6326671261199173,
+      "mean_jam_transaksi": 10.745198713530899,
+      "min_jumlah_item": 1,
+      "max_jumlah_item": 3,
+      "min_jam_transaksi": 1.3499999999999996,
+      "max_jam_transaksi": 12.9,
+      "mean_unique_items": 1.5460601883758327,
+      "weekend_share": 0.33425223983459684,
+      "period_day_share": {
+        "morning": 0.8058810016080864,
+        "afternoon": 0.19411899839191363,
+        "evening": 0.0,
+        "night": 0.0
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "1",
+          "date_time": "10/30/2016 9:58",
+          "jumlah_item": 1,
+          "items": [
+            "Bread"
+          ]
+        },
+        {
+          "transaction_id": "2",
+          "date_time": "10/30/2016 10:05",
+          "jumlah_item": 2,
+          "items": [
+            "Scandinavian",
+            "Scandinavian"
+          ]
+        },
+        {
+          "transaction_id": "3",
+          "date_time": "10/30/2016 10:07",
+          "jumlah_item": 3,
+          "items": [
+            "Hot chocolate",
+            "Jam",
+            "Cookies"
+          ]
+        }
+      ]
+    },
+    {
+      "cluster_id": 1,
+      "count": 3121,
+      "share": 0.32974115161119916,
+      "center_jumlah_item": 1.6485100929189271,
+      "center_jam_transaksi": 15.043452953113315,
+      "mean_jumlah_item": 1.6485100929189362,
+      "mean_jam_transaksi": 15.043452953113318,
+      "min_jumlah_item": 1,
+      "max_jumlah_item": 3,
+      "min_jam_transaksi": 12.9,
+      "max_jam_transaksi": 23.633333333333333,
+      "mean_unique_items": 1.5866709388016662,
+      "weekend_share": 0.32457545658442805,
+      "period_day_share": {
+        "morning": 0.0,
+        "afternoon": 0.9237423902595322,
+        "evening": 0.07241268824094842,
+        "night": 0.003844921499519385
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "59",
+          "date_time": "10/30/2016 13:02",
+          "jumlah_item": 1,
+          "items": [
+            "Tea"
+          ]
+        },
+        {
+          "transaction_id": "61",
+          "date_time": "10/30/2016 13:15",
+          "jumlah_item": 1,
+          "items": [
+            "Coffee"
+          ]
+        },
+        {
+          "transaction_id": "63",
+          "date_time": "10/30/2016 13:33",
+          "jumlah_item": 1,
+          "items": [
+            "Coffee"
+          ]
+        }
+      ]
+    },
+    {
+      "cluster_id": 2,
+      "count": 1991,
+      "share": 0.2103539355520338,
+      "center_jumlah_item": 4.143859649122776,
+      "center_jam_transaksi": 13.033258145363408,
+      "mean_jumlah_item": 4.146157709693621,
+      "mean_jam_transaksi": 13.036405491377867,
+      "min_jumlah_item": 3,
+      "max_jumlah_item": 11,
+      "min_jam_transaksi": 8.066666666666666,
+      "max_jam_transaksi": 19.066666666666666,
+      "mean_unique_items": 3.6187845303867405,
+      "weekend_share": 0.42792566549472627,
+      "period_day_share": {
+        "morning": 0.29884480160723254,
+        "afternoon": 0.6835760924158715,
+        "evening": 0.01757910597689603,
+        "night": 0.0
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "7",
+          "date_time": "10/30/2016 10:19",
+          "jumlah_item": 4,
+          "items": [
+            "Medialuna",
+            "Pastry",
+            "Coffee",
+            "Tea"
+          ]
+        },
+        {
+          "transaction_id": "12",
+          "date_time": "10/30/2016 10:30",
+          "jumlah_item": 5,
+          "items": [
+            "Jam",
+            "Coffee",
+            "Tartine",
+            "Pastry",
+            "Tea"
+          ]
+        },
+        {
+          "transaction_id": "21",
+          "date_time": "10/30/2016 10:49",
+          "jumlah_item": 4,
+          "items": [
+            "Coffee",
+            "Coffee",
+            "Medialuna",
+            "Bread"
+          ]
+        }
+      ]
+    }
+  ],
+  "agglomerative_profiles": [
+    {
+      "cluster_id": 0,
+      "count": 2090,
+      "share": 0.2208135235076598,
+      "center_jumlah_item": 4.091866028708104,
+      "center_jam_transaksi": 12.248078149920255,
+      "mean_jumlah_item": 4.091866028708134,
+      "mean_jam_transaksi": 12.248078149920254,
+      "min_jumlah_item": 3,
+      "max_jumlah_item": 11,
+      "min_jam_transaksi": 8.016666666666667,
+      "max_jam_transaksi": 19.066666666666666,
+      "mean_unique_items": 3.5626794258373207,
+      "weekend_share": 0.43157894736842106,
+      "period_day_share": {
+        "morning": 0.5468899521531101,
+        "afternoon": 0.43636363636363634,
+        "evening": 0.01674641148325359,
+        "night": 0.0
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "3",
+          "date_time": "10/30/2016 10:07",
+          "jumlah_item": 3,
+          "items": [
+            "Hot chocolate",
+            "Jam",
+            "Cookies"
+          ]
+        },
+        {
+          "transaction_id": "5",
+          "date_time": "10/30/2016 10:13",
+          "jumlah_item": 3,
+          "items": [
+            "Coffee",
+            "Pastry",
+            "Bread"
+          ]
+        },
+        {
+          "transaction_id": "6",
+          "date_time": "10/30/2016 10:16",
+          "jumlah_item": 3,
+          "items": [
+            "Medialuna",
+            "Pastry",
+            "Muffin"
+          ]
+        }
+      ]
+    },
+    {
+      "cluster_id": 1,
+      "count": 4662,
+      "share": 0.4925515055467512,
+      "center_jumlah_item": 1.7187902187902118,
+      "center_jam_transaksi": 14.232857857857857,
+      "mean_jumlah_item": 1.7187902187902189,
+      "mean_jam_transaksi": 14.232857857857857,
+      "min_jumlah_item": 1,
+      "max_jumlah_item": 3,
+      "min_jam_transaksi": 11.683333333333334,
+      "max_jam_transaksi": 23.633333333333333,
+      "mean_unique_items": 1.6422136422136422,
+      "weekend_share": 0.33504933504933504,
+      "period_day_share": {
+        "morning": 0.05298155298155298,
+        "afternoon": 0.8959673959673959,
+        "evening": 0.04847704847704848,
+        "night": 0.002574002574002574
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "39",
+          "date_time": "10/30/2016 11:44",
+          "jumlah_item": 1,
+          "items": [
+            "Scandinavian"
+          ]
+        },
+        {
+          "transaction_id": "41",
+          "date_time": "10/30/2016 11:57",
+          "jumlah_item": 1,
+          "items": [
+            "Scandinavian"
+          ]
+        },
+        {
+          "transaction_id": "42",
+          "date_time": "10/30/2016 11:57",
+          "jumlah_item": 2,
+          "items": [
+            "Bread",
+            "Tea"
+          ]
+        }
+      ]
+    },
+    {
+      "cluster_id": 2,
+      "count": 2713,
+      "share": 0.286634970945589,
+      "center_jumlah_item": 1.453004054552157,
+      "center_jam_transaksi": 10.220377196215752,
+      "mean_jumlah_item": 1.4530040545521563,
+      "mean_jam_transaksi": 10.220377196215752,
+      "min_jumlah_item": 1,
+      "max_jumlah_item": 2,
+      "min_jam_transaksi": 1.3499999999999996,
+      "max_jam_transaksi": 11.816666666666666,
+      "mean_unique_items": 1.3951345374124586,
+      "weekend_share": 0.3155178768890527,
+      "period_day_share": {
+        "morning": 1.0,
+        "afternoon": 0.0,
+        "evening": 0.0,
+        "night": 0.0
+      },
+      "sample_transactions": [
+        {
+          "transaction_id": "1",
+          "date_time": "10/30/2016 9:58",
+          "jumlah_item": 1,
+          "items": [
+            "Bread"
+          ]
+        },
+        {
+          "transaction_id": "2",
+          "date_time": "10/30/2016 10:05",
+          "jumlah_item": 2,
+          "items": [
+            "Scandinavian",
+            "Scandinavian"
+          ]
+        },
+        {
+          "transaction_id": "4",
+          "date_time": "10/30/2016 10:08",
+          "jumlah_item": 1,
+          "items": [
+            "Muffin"
+          ]
+        }
+      ]
+    }
+  ],
+  "crosstab_km_vs_ah": {
+    "0": {
+      "0": 548,
+      "1": 1092,
+      "2": 2713
+    },
+    "1": {
+      "0": 0,
+      "1": 3121,
+      "2": 0
+    },
+    "2": {
+      "0": 1542,
+      "1": 449,
+      "2": 0
+    }
+  },
+  "association": {
+    "eclat_itemsets": 61,
+    "fpgrowth_itemsets": 61,
+    "itemset_size_counts": {
+      "1": 30,
+      "2": 28,
+      "3": 3
+    },
+    "itemset_keys_equal": true,
+    "itemset_max_support_diff": 5.054882538729766e-05,
+    "eclat_rules": 19,
+    "fpgrowth_rules": 19,
+    "rule_keys_equal": true,
+    "rule_max_diffs": {
+      "support": 5.7827499006998795e-06,
+      "confidence": 1.1102230246251565e-16,
+      "lift": 0.00015556592661725155
+    },
+    "fpgrowth_lift_min": 0.7308402041617589,
+    "fpgrowth_lift_max": 1.4724314954330286,
+    "fpgrowth_rules_lift_ge_1_2": 2,
+    "fpgrowth_rules_lift_gt_1": 14,
+    "fpgrowth_rules_lift_lt_1": 5,
+    "frequent_k1_count": 30,
+    "rule_antecedent_item_count": 16,
+    "rule_any_item_count": 17,
+    "frequent_items_without_antecedent_rule": [
+      "Baguette",
+      "Chicken Stew",
+      "Coffee",
+      "Coke",
+      "Farm House",
+      "Fudge",
+      "Hearty & Seasonal",
+      "Jam",
+      "Jammie Dodgers",
+      "Mineral water",
+      "Salad",
+      "Scandinavian",
+      "Tiffin",
+      "Truffles"
+    ],
+    "real_items_not_frequent_count": 63,
+    "eclat_columns": [
+      "antecedents_text",
+      "consequents_text",
+      "support",
+      "confidence",
+      "lift"
+    ],
+    "fpgrowth_columns": [
+      "antecedents",
+      "consequents",
+      "antecedent support",
+      "consequent support",
+      "support",
+      "confidence",
+      "lift",
+      "leverage",
+      "conviction",
+      "zhangs_metric",
+      "Antecedent",
+      "Consequent",
+      "Jumlah_Transaksi"
+    ]
+  }
+}

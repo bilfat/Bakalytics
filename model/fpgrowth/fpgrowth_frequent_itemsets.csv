@@ -1,0 +1,62 @@
+support,itemsets,Length,Jumlah_Transaksi
+0.32720549392498677,frozenset({'Bread'}),1,3097
+0.029054410987849975,frozenset({'Scandinavian'}),1,275
+0.05832012678288431,frozenset({'Hot chocolate'}),1,552
+0.054410987849973586,frozenset({'Cookies'}),1,515
+0.015002641310089805,frozenset({'Jam'}),1,142
+0.03845747490755415,frozenset({'Muffin'}),1,364
+0.47839408346539886,frozenset({'Coffee'}),1,4528
+0.0861067089276281,frozenset({'Pastry'}),1,815
+0.061806656101426306,frozenset({'Medialuna'}),1,585
+0.14263074484944532,frozenset({'Tea'}),1,1350
+0.014157422081352351,frozenset({'Mineral water'}),1,134
+0.03919704173269942,frozenset({'Farm House'}),1,371
+0.015002641310089805,frozenset({'Fudge'}),1,142
+0.03856312731114633,frozenset({'Juice'}),1,365
+0.010565240359218173,frozenset({'Hearty & Seasonal'}),1,100
+0.03444268357105124,frozenset({'Soup'}),1,326
+0.10385631273111463,frozenset({'Cake'}),1,983
+0.019440042260961438,frozenset({'Coke'}),1,184
+0.07184363444268357,frozenset({'Sandwich'}),1,680
+0.036344426835710514,frozenset({'Alfajores'}),1,344
+0.04004226096143687,frozenset({'Brownie'}),1,379
+0.02028526148969889,frozenset({'Truffles'}),1,192
+0.013206550449022716,frozenset({'Jammie Dodgers'}),1,125
+0.015425250924458532,frozenset({'Tiffin'}),1,146
+0.03359746434231379,frozenset({'Toast'}),1,318
+0.03454833597464342,frozenset({'Scone'}),1,327
+0.010459587955625991,frozenset({'Salad'}),1,99
+0.012995245641838352,frozenset({'Chicken Stew'}),1,123
+0.018172213417855257,frozenset({'Spanish Brunch'}),1,172
+0.016059165346011622,frozenset({'Baguette'}),1,152
+0.09001584786053883,"frozenset({'Coffee', 'Bread'})",2,852
+0.029582673005810883,"frozenset({'Coffee', 'Hot chocolate'})",2,280
+0.01341785525620708,"frozenset({'Hot chocolate', 'Bread'})",2,127
+0.011410459587955626,"frozenset({'Hot chocolate', 'Cake'})",2,108
+0.02820919175911252,"frozenset({'Coffee', 'Cookies'})",2,267
+0.014474379292128896,"frozenset({'Bread', 'Cookies'})",2,137
+0.018806127839408347,"frozenset({'Coffee', 'Muffin'})",2,178
+0.04754358161648178,"frozenset({'Coffee', 'Pastry'})",2,450
+0.029160063391442156,"frozenset({'Bread', 'Pastry'})",2,276
+0.011199154780771263,"frozenset({'Bread', 'Coffee', 'Pastry'})",3,106
+0.03518225039619651,"frozenset({'Coffee', 'Medialuna'})",2,333
+0.016904384574749076,"frozenset({'Medialuna', 'Bread'})",2,160
+0.049867934495509775,"frozenset({'Coffee', 'Tea'})",2,472
+0.02810353935552034,"frozenset({'Bread', 'Tea'})",2,266
+0.020602218700475437,"frozenset({'Coffee', 'Juice'})",2,195
+0.01584786053882726,"frozenset({'Coffee', 'Soup'})",2,150
+0.054727945060750134,"frozenset({'Coffee', 'Cake'})",2,518
+0.02377179080824089,"frozenset({'Cake', 'Tea'})",2,225
+0.02334918119387216,"frozenset({'Cake', 'Bread'})",2,221
+0.010036978341257264,"frozenset({'Coffee', 'Cake', 'Tea'})",3,95
+0.010036978341257264,"frozenset({'Coffee', 'Cake', 'Bread'})",3,95
+0.014368726888536715,"frozenset({'Sandwich', 'Tea'})",2,136
+0.017010036978341258,"frozenset({'Sandwich', 'Bread'})",2,161
+0.038246170100369785,"frozenset({'Coffee', 'Sandwich'})",2,362
+0.0196513470681458,"frozenset({'Alfajores', 'Coffee'})",2,186
+0.01035393555203381,"frozenset({'Alfajores', 'Bread'})",2,98
+0.0196513470681458,"frozenset({'Coffee', 'Brownie'})",2,186
+0.010776545166402536,"frozenset({'Brownie', 'Bread'})",2,102
+0.023666138404648707,"frozenset({'Coffee', 'Toast'})",2,224
+0.018066561014263075,"frozenset({'Coffee', 'Scone'})",2,171
+0.010882197569994718,"frozenset({'Coffee', 'Spanish Brunch'})",2,103
