@@ -59,6 +59,7 @@
   --grad-fpgrowth: linear-gradient(135deg, #9a5a12, #d48820);
 
   /* Typography */
+  --font-inter: "Inter";
   --font-heading: Georgia, Cambria, "Times New Roman", serif;
   --font-body: var(--font-inter), "Inter", system-ui, sans-serif;
 
