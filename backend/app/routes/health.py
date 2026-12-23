@@ -25,6 +25,12 @@ def catalog():
     page_size = max(1, min(200, int(request.args.get("page_size", "100") or 100)))
     raw_algs = request.args.get("algorithms", "").strip()
     requested_algs = [a.strip() for a in raw_algs.split(",") if a.strip()] if raw_algs else None
+    raw_basket = request.args.get("basket", "").strip()
+    basket_products = [b.strip() for b in raw_basket.split(",") if b.strip()] if raw_basket else None
+    min_support = float(request.args.get("min_support", "0.01") or 0.01)
+    min_confidence = float(request.args.get("min_confidence", "0.30") or 0.30)
+    min_lift = float(request.args.get("min_lift", "1.0") or 1.0)
+    lift_relation = request.args.get("lift_relation", "positive").strip().lower() or "positive"
 
     if registry.dataset_repo.is_ready:
         all_items = registry.dataset_repo.real_items
@@ -68,20 +74,25 @@ def catalog():
                 }
             )
         else:
-            flags = registry.association_service.get_catalog_flags(name)
-            if requested_algs:
-                flags["frequent_in_algorithms"] = [
-                    a for a in flags["frequent_in_algorithms"] if a in requested_algs
-                ]
-                flags["rules_in_algorithms"] = [
-                    a for a in flags["rules_in_algorithms"] if a in requested_algs
-                ]
-                flags["in_frequent_itemsets"] = bool(flags["frequent_in_algorithms"])
-                flags["has_rules"] = bool(flags["rules_in_algorithms"])
+            flags = registry.association_service.get_catalog_flags(
+                name,
+                algorithms=requested_algs,
+                min_support=min_support,
+                min_confidence=min_confidence,
+                min_lift=min_lift,
+                lift_relation=lift_relation,
+                basket_products=basket_products,
+            )
+            stats = (
+                registry.dataset_repo.real_item_stats.get(name, {})
+                if registry.dataset_repo.is_ready
+                else {}
+            )
             items.append(
                 {
                     "key": name.lower(),
                     "label": name,
+                    **stats,
                     **flags,
                 }
             )

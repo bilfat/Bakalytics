@@ -426,7 +426,14 @@ class BatchService:
         }
 
     def preview_association(
-        self, file_bytes: bytes, filename: str, algorithms: list[str]
+        self,
+        file_bytes: bytes,
+        filename: str,
+        algorithms: list[str],
+        min_support: float = 0.01,
+        min_confidence: float = 0.30,
+        min_lift: float = 1.0,
+        lift_relation: str = "positive",
     ) -> dict[str, Any]:
         df = read_uploaded_table(file_bytes, filename, self.max_bytes, self.max_rows)
         missing = [c for c in ASSOCIATION_TEMPLATE_COLS if c not in df.columns]
@@ -443,13 +450,14 @@ class BatchService:
         baskets_preview: list[dict[str, Any]] = []
         canonical_rows: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        valid_baskets_count = 0
 
         for row_idx, row in enumerate(df.to_dict(orient="records"), start=2):
             tid = str(row.get("transaction_id", "")).strip()
             raw_products = str(row.get("products", "")).strip()
 
             if not tid:
-                errors.append({"row": row_idx, "field": "transaction_id", "message": "transaction_id kosong."})
+                errors.append({"row": row_idx, "field": "transaction_id", "message": "Nomor transaksi (transaction_id) kosong."})
                 continue
             if tid in seen_ids:
                 errors.append({"row": row_idx, "transaction_id": tid, "field": "transaction_id", "message": f"Duplikat transaction_id '{tid}'."})
@@ -465,18 +473,38 @@ class BatchService:
 
             unknown_items: list[str] = []
             no_rule_items: list[str] = []
+            criteria_unmet_items: list[str] = []
             valid_items: list[str] = []
+            duplicate_items: list[str] = []
+            seen_products_in_basket: set[str] = set()
 
             for p in parts:
                 norm = self.dataset_repo.normalize_real_item(p) if self.dataset_repo.is_ready else None
                 if norm is None:
                     unknown_items.append(p)
                 else:
-                    valid_items.append(norm)
-                    flags = self.association_service.get_catalog_flags(norm)
-                    if not flags["has_rules"]:
-                        no_rule_items.append(norm)
+                    if norm.lower() in seen_products_in_basket:
+                        duplicate_items.append(norm)
+                    else:
+                        seen_products_in_basket.add(norm.lower())
+                        valid_items.append(norm)
 
+            for norm in valid_items:
+                flags = self.association_service.get_catalog_flags(
+                    norm,
+                    algorithms=algorithms,
+                    min_support=min_support,
+                    min_confidence=min_confidence,
+                    min_lift=min_lift,
+                    lift_relation=lift_relation,
+                    basket_products=valid_items,
+                )
+                if flags["rule_status"] == "no_rules":
+                    no_rule_items.append(norm)
+                elif flags["rule_status"] == "criteria_not_met":
+                    criteria_unmet_items.append(norm)
+
+            row_notes: list[str] = []
             if unknown_items:
                 errors.append(
                     {
@@ -490,25 +518,56 @@ class BatchService:
                         "unknown_products": unknown_items,
                     }
                 )
-            elif no_rule_items:
-                warnings.append(
-                    {
-                        "code": "ITEMS_WITHOUT_RULES",
-                        "transaction_id": tid,
-                        "message": (
-                            f"Produk valid tanpa aturan pada min_confidence=0,30: "
-                            f"{', '.join(no_rule_items)}. Tetap dapat diproses."
-                        ),
-                    }
-                )
+                row_notes.append(f"Produk tidak dikenali: {', '.join(unknown_items)}")
+                val_status = "error"
+                val_label = "Produk tidak dikenali"
+            else:
+                valid_baskets_count += 1
+                val_status = "valid"
+                val_label = "Valid"
+                if duplicate_items:
+                    dedup_msg = f"Produk ganda di keranjang digabungkan: {', '.join(sorted(set(duplicate_items)))}."
+                    warnings.append({"code": "DUPLICATE_PRODUCT_IN_BASKET", "transaction_id": tid, "message": dedup_msg})
+                    row_notes.append(dedup_msg)
+                    val_status = "warning"
+                    val_label = "Valid (ada catatan)"
+                if no_rule_items or criteria_unmet_items:
+                    conf_pct = f"{min_confidence * 100:.0f}%"
+                    rel_note = "Lift > 1" if lift_relation == "positive" else f"min_lift={min_lift}"
+                    parts_note: list[str] = []
+                    if criteria_unmet_items:
+                        parts_note.append(f"belum memenuhi kriteria ({rel_note}, Confidence ≥ {conf_pct}): {', '.join(criteria_unmet_items)}")
+                    if no_rule_items:
+                        parts_note.append(f"belum tersedia aturan asosiasi: {', '.join(no_rule_items)}")
+                    msg = f"Produk valid ({'; '.join(parts_note)}). Tetap dapat diproses."
+                    warnings.append(
+                        {
+                            "code": "ITEMS_WITHOUT_RULES",
+                            "transaction_id": tid,
+                            "message": msg,
+                        }
+                    )
+                    row_notes.append(msg)
+                    val_status = "warning"
+                    val_label = "Valid (ada catatan)"
 
-            canonical_rows.append({"transaction_id": tid, "products": sorted({p.lower() for p in parts})})
+            canonical_rows.append(
+                {
+                    "transaction_id": tid,
+                    "products": sorted({p.lower() for p in parts}),
+                    "criteria": [min_support, min_confidence, min_lift, lift_relation],
+                }
+            )
             baskets_preview.append(
                 {
                     "transaction_id": tid,
                     "products": valid_items if not unknown_items else parts,
                     "unknown_products": unknown_items,
                     "no_rule_products": no_rule_items,
+                    "criteria_unmet_products": criteria_unmet_items,
+                    "validation_status": val_status,
+                    "validation_label": val_label,
+                    "note": " ".join(row_notes) if row_notes else "Siap dianalisis.",
                 }
             )
 
@@ -518,13 +577,25 @@ class BatchService:
             "ready": ready,
             "preview_digest": digest,
             "algorithms": algorithms,
+            "effective_criteria": {
+                "min_support": min_support,
+                "min_confidence": min_confidence,
+                "min_lift": min_lift,
+                "lift_relation": lift_relation,
+            },
+            "file_limits": {
+                "max_bytes": self.max_bytes,
+                "max_mb": self.max_bytes // (1024 * 1024),
+                "max_rows": self.max_rows,
+            },
             "summary": {
                 "total_rows": int(len(df)),
                 "total_baskets": len(baskets_preview),
+                "valid_baskets": valid_baskets_count,
                 "error_count": len(errors),
                 "warning_count": len(warnings),
             },
-            "sample_baskets": baskets_preview[:25],
+            "sample_baskets": baskets_preview[:50],
             "errors": errors[:100],
             "warnings": warnings[:100],
         }
@@ -535,12 +606,21 @@ class BatchService:
         filename: str,
         algorithms: list[str],
         expected_digest: str,
-        min_support: float = 0.0,
-        min_confidence: float = 0.0,
-        min_lift: float = 0.0,
+        min_support: float = 0.01,
+        min_confidence: float = 0.30,
+        min_lift: float = 1.0,
+        lift_relation: str = "positive",
         top_k: int = 5,
     ) -> dict[str, Any]:
-        preview = self.preview_association(file_bytes, filename, algorithms)
+        preview = self.preview_association(
+            file_bytes,
+            filename,
+            algorithms,
+            min_support=min_support,
+            min_confidence=min_confidence,
+            min_lift=min_lift,
+            lift_relation=lift_relation,
+        )
         if not expected_digest or expected_digest != preview["preview_digest"]:
             raise ApiError(
                 "PREVIEW_DIGEST_MISMATCH",
@@ -560,6 +640,7 @@ class BatchService:
         results: list[dict[str, Any]] = []
         matched_count = 0
         no_match_count = 0
+        product_rec_counts: dict[str, int] = {}
 
         for row in df.to_dict(orient="records"):
             tid = str(row["transaction_id"]).strip()
@@ -572,10 +653,17 @@ class BatchService:
                 min_support=min_support,
                 min_confidence=min_confidence,
                 min_lift=min_lift,
+                lift_relation=lift_relation,
                 top_k=top_k,
             )
             if rec["status"] == "matched":
                 matched_count += 1
+                seen_for_tx: set[str] = set()
+                for item in rec["recommendations"]:
+                    pname = item["product"]
+                    if pname not in seen_for_tx:
+                        seen_for_tx.add(pname)
+                        product_rec_counts[pname] = product_rec_counts.get(pname, 0) + 1
             else:
                 no_match_count += 1
             results.append(
@@ -583,18 +671,54 @@ class BatchService:
                     "transaction_id": tid,
                     "input_products": rec["input_products"],
                     "status": rec["status"],
+                    "reason_code": rec.get("reason_code"),
                     "reason": rec["reason"],
                     "recommendations": rec["recommendations"],
                 }
             )
 
+        total_baskets = len(results)
+        match_rate = (matched_count / total_baskets) if total_baskets > 0 else 0.0
+        top_products = [
+            {"product": k, "basket_count": v, "share": (v / total_baskets) if total_baskets > 0 else 0.0}
+            for k, v in sorted(product_rec_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        top_product = top_products[0]["product"] if top_products else None
+
+        if matched_count > 0 and top_product:
+            match_pct = f"{match_rate * 100:.1f}".replace(".", ",")
+            top_finding = (
+                f"Dari {total_baskets} transaksi yang dianalisis, {matched_count} transaksi ({match_pct}%) "
+                f"memiliki rekomendasi produk tambahan. {top_product} menjadi produk yang paling sering direkomendasikan "
+                f"(muncul pada {top_products[0]['basket_count']} transaksi)."
+            )
+            opportunity = (
+                f"Pertimbangkan menempatkan {top_product} atau produk pelengkap hasil rekomendasi pada area kasir "
+                f"atau sebagai opsi penawaran tambahan saat pelanggan berbelanja produk pemicu, sesuai ketersediaan stok."
+            )
+        else:
+            top_finding = (
+                f"Dari {total_baskets} transaksi yang dianalisis, belum ada transaksi yang memperoleh "
+                "rekomendasi produk tambahan berdasarkan kriteria hubungan positif yang digunakan."
+            )
+            opportunity = (
+                "Coba eksplorasi submenu Pola Pembelian Produk atau Ide Paket & Bundling untuk melihat "
+                "kombinasi produk yang tersedia pada riwayat penjualan."
+            )
+
         return {
             "preview_digest": preview["preview_digest"],
             "algorithms": algorithms,
+            "effective_criteria": preview["effective_criteria"],
             "summary": {
-                "total_baskets": len(results),
+                "total_baskets": total_baskets,
                 "matched": matched_count,
                 "no_match": no_match_count,
+                "match_rate": match_rate,
+                "top_recommended_product": top_product,
+                "top_recommended_products": top_products,
+                "top_finding": top_finding,
+                "business_opportunity": opportunity,
             },
             "results": results,
         }

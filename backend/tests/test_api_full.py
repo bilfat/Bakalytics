@@ -358,6 +358,89 @@ def test_batch_clustering_and_association_flows(client):
     assert "Croisnt" in bad_as_prev.get_json()["data"]["errors"][0]["message"]
 
 
+def test_association_user_decisions_and_workflows(client):
+    """Verify Lift > 1 default, 3-tier catalog status, grouping, multi-antecedent, 5-tx batch, and bundle estimates."""
+    # 1. Dynamic 3-tier catalog statuses (no hardcoded counts)
+    cat = client.get("/api/v1/catalog?purpose=association&page_size=200").get_json()["data"]["items"]
+    by_label = {item["label"]: item for item in cat}
+    assert by_label["Toast"]["rule_status"] == "available"
+    assert by_label["Toast"]["transaction_count"] == 318
+    assert by_label["Tea"]["rule_status"] == "criteria_not_met"  # Lift 0.73 < 1
+    assert by_label["Soup"]["rule_status"] == "criteria_not_met"  # Lift 0.96 < 1
+    assert by_label["Bread"]["rule_status"] == "criteria_not_met"  # Multi-antecedent only
+    assert by_label["Bread"]["multi_antecedent_only"] is True
+    assert by_label["Coffee"]["rule_status"] == "no_rules"
+    assert by_label["Coke"]["rule_status"] == "no_rules"
+    assert by_label["Tshirt"]["rule_status"] == "no_rules"
+
+    # 2. Default recommend excludes Lift <= 1 (Tea, Soup) and handles multi-antecedent cleanly
+    tea_rec = client.post("/api/v1/association/recommend", json={"products": ["Tea"], "algorithms": ["eclat", "fpgrowth"]}).get_json()["data"]
+    assert tea_rec["status"] == "no_match" and tea_rec["reason_code"] == "CRITERIA_NOT_MET"
+
+    coffee_rec = client.post("/api/v1/association/recommend", json={"products": ["Coffee"], "algorithms": ["eclat", "fpgrowth"]}).get_json()["data"]
+    assert coffee_rec["status"] == "no_match" and coffee_rec["reason_code"] == "NO_RULES_FOR_BASKET"
+
+    in_basket = client.post("/api/v1/association/recommend", json={"products": ["Toast", "Coffee"], "algorithms": ["eclat", "fpgrowth"]}).get_json()["data"]
+    assert in_basket["status"] == "no_match" and in_basket["reason_code"] == "ALL_RECOMMENDED_IN_BASKET"
+
+    # Standalone Bread should NOT fire Bread+Cake / Bread+Pastry multi-antecedent rules
+    bread_alone = client.post("/api/v1/association/recommend", json={"products": ["Bread"], "algorithms": ["eclat", "fpgrowth"], "lift_relation": "all", "min_lift": 0}).get_json()["data"]
+    assert bread_alone["status"] == "no_match"
+
+    # Multi-antecedent Bread + Cake with Lift < 1: excluded in positive default, returned only in all-rules mode
+    bc_pos = client.post("/api/v1/association/recommend", json={"products": ["Bread", "Cake"], "algorithms": ["fpgrowth"]}).get_json()["data"]
+    # Cake -> Coffee (lift 1.10) matches positively, NOT Bread+Cake -> Coffee (lift 0.898)
+    assert len(bc_pos["recommendations"][0]["supporting_rules"]) == 1
+    assert bc_pos["recommendations"][0]["supporting_rules"][0]["antecedent"] == ["Cake"]
+
+    bc_all = client.post("/api/v1/association/recommend", json={"products": ["Bread", "Cake"], "algorithms": ["fpgrowth"], "lift_relation": "all", "min_lift": 0}).get_json()["data"]
+    ants = [tuple(r["antecedent"]) for r in bc_all["recommendations"][0]["supporting_rules"]]
+    assert ("Cake",) in ants and ("Bread", "Cake") in ants
+
+    # Toast + Cake: 1 Coffee card with 2 distinct supporting rules (NOT summed confidence)
+    tc = client.post("/api/v1/association/recommend", json={"products": ["Toast", "Cake"], "algorithms": ["eclat", "fpgrowth"]}).get_json()["data"]
+    assert len(tc["recommendations"]) == 1
+    coffee_card = tc["recommendations"][0]
+    assert coffee_card["product"] == "Coffee"
+    assert len(coffee_card["supporting_rules"]) == 2
+    assert coffee_card["confidence"] == pytest.approx(0.7044, abs=0.001)  # NOT 0.704 + 0.527
+
+    # 3. Grouped patterns deduplicate ECLAT + FP-Growth into 19 unique rules and separate positive/negative
+    q_all = client.post("/api/v1/association/rules/query", json={"algorithms": ["eclat", "fpgrowth"], "lift_relation": "all", "page_size": 50}).get_json()["data"]
+    assert q_all["total"] == 38 and q_all["grouped_total"] == 19
+    assert q_all["summary"]["positive_count"] == 14
+    assert q_all["summary"]["negative_count"] == 5
+
+    q_pos = client.post("/api/v1/association/rules/query", json={"algorithms": ["eclat", "fpgrowth"], "lift_relation": "positive", "min_lift": 1.0, "page_size": 50}).get_json()["data"]
+    assert q_pos["grouped_total"] == 14
+
+    # 4. Synthetic 5-transaction batch CSV + duplicate product warning + consistent criteria
+    five_csv = (
+        "transaction_id,products\n"
+        '00101,"Toast, Cake"\n'
+        "00102,Coke\n"
+        '00103,"Toast, Coke"\n'
+        '00104,"Toast, Coffee"\n'
+        "00105,Tshirt\n"
+    ).encode("utf-8")
+    p5 = client.post("/api/v1/association/batch/preview", data={"file": (io.BytesIO(five_csv), "five.csv"), "algorithms": "eclat,fpgrowth"}, content_type="multipart/form-data").get_json()["data"]
+    assert p5["ready"] is True
+    assert p5["summary"]["total_baskets"] == 5
+    assert p5["effective_criteria"]["min_lift"] == 1.0
+    assert p5["effective_criteria"]["lift_relation"] == "positive"
+
+    r5 = client.post("/api/v1/association/batch/recommend", data={"file": (io.BytesIO(five_csv), "five.csv"), "algorithms": "eclat,fpgrowth", "preview_digest": p5["preview_digest"]}, content_type="multipart/form-data").get_json()["data"]
+    assert r5["summary"]["matched"] == 2 and r5["summary"]["no_match"] == 3
+    assert r5["summary"]["top_recommended_product"] == "Coffee"
+    assert r5["summary"]["top_recommended_products"][0]["basket_count"] == 2
+
+    # 5. Bundles: FP-Growth has exact count, ECLAT-only uses estimated count with flag
+    b_fp = client.post("/api/v1/association/bundles/query", json={"algorithms": ["fpgrowth"], "page_size": 50}).get_json()["data"]
+    assert b_fp["items"][0]["count"] == 852 and b_fp["items"][0]["count_is_estimated"] is False
+    b_ec = client.post("/api/v1/association/bundles/query", json={"algorithms": ["eclat"], "page_size": 50}).get_json()["data"]
+    assert b_ec["items"][0]["count"] == 852 and b_ec["items"][0]["count_is_estimated"] is True
+
+
 def test_export_formula_injection_and_models_endpoint(client):
     """UT-17: CSV/XLSX formula-injection sanitization + GET /api/v1/models."""
     assert sanitize_cell("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
@@ -441,14 +524,23 @@ def test_golden_notebook_cases(client):
     assert pastry_map["Coffee"]["confidence"] == pytest.approx(0.5521, abs=0.0005)
     assert pastry_map["Bread"]["confidence"] == pytest.approx(0.3387, abs=0.0005)
 
-    rec_bc = client.post(
+    # Positive recommendation excludes negative-lift {Bread, Cake} -> {Coffee} (lift 0.8986)
+    rec_bc_pos = client.post(
         "/api/v1/association/recommend",
         json={"products": ["Bread", "Cake"], "algorithms": ["fpgrowth"]},
     ).get_json()["data"]["recommendations"][0]
-    assert rec_bc["product"] == "Coffee"
-    # Best matching rule for {Bread, Cake} is {Cake}->{Coffee} (0.5270); {Bread, Cake}->{Coffee} (0.4299) is in evidence
-    assert rec_bc["confidence"] == pytest.approx(0.5270, abs=0.0005)
-    ev_bc = next(e for e in rec_bc["evidence"] if e["antecedent"] == ["Bread", "Cake"])
+    assert rec_bc_pos["product"] == "Coffee"
+    assert rec_bc_pos["confidence"] == pytest.approx(0.5270, abs=0.0005)
+    assert all(e["antecedent"] != ["Bread", "Cake"] for e in rec_bc_pos["evidence"])
+
+    # Full-exploration mode (lift_relation="all", min_lift=0) includes {Bread, Cake} -> {Coffee} (0.4299)
+    rec_bc_all = client.post(
+        "/api/v1/association/recommend",
+        json={"products": ["Bread", "Cake"], "algorithms": ["fpgrowth"], "lift_relation": "all", "min_lift": 0},
+    ).get_json()["data"]["recommendations"][0]
+    assert rec_bc_all["product"] == "Coffee"
+    assert rec_bc_all["confidence"] == pytest.approx(0.5270, abs=0.0005)
+    ev_bc = next(e for e in rec_bc_all["evidence"] if e["antecedent"] == ["Bread", "Cake"])
     assert ev_bc["confidence"] == pytest.approx(0.4299, abs=0.0005)
 
     # Exact rule lookup for Bread + Cake -> Coffee

@@ -38,6 +38,7 @@ class DatasetRepository:
         self.tx_df: pd.DataFrame | None = None
         self.real_items: list[str] = []
         self.real_items_lookup: dict[str, str] = {}
+        self.real_item_stats: dict[str, dict[str, Any]] = {}
         self.summary: DatasetSummary | None = None
         self._load()
 
@@ -99,9 +100,28 @@ class DatasetRepository:
         )
         tx_df["items_display"] = tx_df["items"].apply(lambda lst: ", ".join(lst))
 
-        real_items = sorted(df.loc[~df["is_adjustment"], "Item"].unique().tolist())
+        real_df = df.loc[~df["is_adjustment"]]
+        real_items = sorted(real_df["Item"].unique().tolist())
+        n_real_tx = max(1, int(real_df["Transaction"].nunique()))
+        item_tx_counts = real_df.groupby("Item")["Transaction"].nunique()
+        item_row_counts = real_df["Item"].value_counts()
+        ranked_items = sorted(
+            real_items,
+            key=lambda it: (-int(item_tx_counts.get(it, 0)), it),
+        )
+        rank_map = {it: idx + 1 for idx, it in enumerate(ranked_items)}
+
         self.real_items = real_items
         self.real_items_lookup = {item.lower(): item for item in real_items}
+        self.real_item_stats = {
+            it: {
+                "transaction_count": int(item_tx_counts.get(it, 0)),
+                "row_count": int(item_row_counts.get(it, 0)),
+                "transaction_share": float(int(item_tx_counts.get(it, 0)) / n_real_tx),
+                "popular_rank": int(rank_map[it]),
+            }
+            for it in real_items
+        }
         self.df = df
         self.tx_df = tx_df
         self.summary = DatasetSummary(
