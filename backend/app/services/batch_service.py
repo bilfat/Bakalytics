@@ -379,6 +379,8 @@ class BatchService:
         total_tx = len(results)
         by_algorithm: dict[str, Any] = {}
         for aid in algorithms:
+            adapter = self.clustering_service.adapters.get(aid)
+            total_model_clusters = len(adapter.profiles) if adapter and adapter.profiles else 3
             dist_items = sorted(
                 algo_cluster_stats[aid].values(),
                 key=lambda item: (-item["count"], item["cluster_id"]),
@@ -387,23 +389,63 @@ class BatchService:
                 item["share"] = (item["count"] / total_tx) if total_tx > 0 else 0.0
                 item["percentage"] = round(item["share"] * 100.0, 1)
 
-            if dist_items and total_tx > 0:
-                top = dist_items[0]
-                pct_str = f"{top['percentage']:.1f}".replace(".", ",")
-                top_finding = (
-                    f"Sebanyak {pct_str}% transaksi yang dianalisis ({top['count']} dari {total_tx} transaksi) "
-                    f"termasuk kelompok {top['display_label']}."
-                )
-                opportunity = (
-                    top.get("business_opportunity")
-                    or f"Fokuskan evaluasi strategi produk dan jadwal pada kelompok {top['display_label']}."
-                )
+            if not dist_items or total_tx == 0 or succeeded_count == 0:
+                dominance_type = "none"
+                dominant_clusters: list[str] = []
+                top_finding = "Belum terdapat transaksi yang berhasil dikelompokkan."
+                opportunity: str | None = None
             else:
-                top_finding = "Belum ada transaksi yang berhasil dikelompokkan."
-                opportunity = "Periksa kembali format file penjualan yang diunggah."
+                max_count = max(item["count"] for item in dist_items)
+                leaders = [item for item in dist_items if item["count"] == max_count]
+                dominant_clusters = [item["display_label"] for item in leaders]
+                if len(leaders) == 1:
+                    dominance_type = "single"
+                    top = leaders[0]
+                    pct_str = f"{top['percentage']:.1f}".replace(".", ",")
+                    count_fmt = f"{top['count']:,}".replace(",", ".")
+                    total_fmt = f"{total_tx:,}".replace(",", ".")
+                    top_finding = (
+                        f"Sebanyak {pct_str}% transaksi yang dianalisis ({count_fmt} dari {total_fmt} transaksi) "
+                        f"termasuk kelompok {top['display_label']}."
+                    )
+                    opportunity = (
+                        top.get("business_opportunity")
+                        or f"Fokuskan evaluasi strategi produk dan jadwal pada kelompok {top['display_label']}."
+                    )
+                elif len(leaders) == total_model_clusters and len(dist_items) == total_model_clusters:
+                    dominance_type = "uniform"
+                    top_finding = (
+                        "Transaksi tersebar merata pada seluruh kelompok pembelian. "
+                        "Belum terdapat satu pola pembelian yang paling dominan dari data yang dianalisis."
+                    )
+                    opportunity = (
+                        "Pertimbangkan strategi penjualan yang mencakup seluruh pola pembelian dan "
+                        "kumpulkan lebih banyak catatan transaksi untuk memperoleh gambaran yang lebih representatif."
+                    )
+                else:
+                    dominance_type = "tie"
+                    names = (
+                        f"{dominant_clusters[0]} dan {dominant_clusters[1]}"
+                        if len(dominant_clusters) == 2
+                        else ", ".join(dominant_clusters[:-1]) + f", dan {dominant_clusters[-1]}"
+                    )
+                    count_fmt = f"{max_count:,}".replace(",", ".")
+                    total_fmt = f"{total_tx:,}".replace(",", ".")
+                    top_finding = (
+                        f"{names} memiliki jumlah transaksi tertinggi yang sama "
+                        f"(masing-masing {count_fmt} dari {total_fmt} transaksi) "
+                        "dan menjadi pola pembelian utama."
+                    )
+                    opportunity = (
+                        f"Pertimbangkan strategi penjualan yang mencakup periode {names} agar penawaran promosi "
+                        "dan kesiapan stok menjangkau kedua pola tersebut."
+                    )
 
             by_algorithm[aid] = {
                 "cluster_count": len(dist_items),
+                "total_model_clusters": total_model_clusters,
+                "dominance_type": dominance_type,
+                "dominant_clusters": dominant_clusters,
                 "distribution": dist_items,
                 "top_finding": top_finding,
                 "opportunity": opportunity,
@@ -512,42 +554,50 @@ class BatchService:
                         "transaction_id": tid,
                         "field": "products",
                         "message": (
-                            f"Produk tidak dikenali pada katalog 93 produk terverifikasi: "
+                            f"Nama produk tidak tersedia dalam katalog yang dikenali sistem: "
                             f"{', '.join(unknown_items)}."
                         ),
                         "unknown_products": unknown_items,
                     }
                 )
-                row_notes.append(f"Produk tidak dikenali: {', '.join(unknown_items)}")
+                row_notes.append(
+                    f"Nama produk tidak tersedia dalam katalog yang dikenali sistem: {', '.join(unknown_items)}."
+                )
                 val_status = "error"
                 val_label = "Produk tidak dikenali"
             else:
                 valid_baskets_count += 1
-                val_status = "valid"
-                val_label = "Valid"
+                rec_eval = self.association_service.recommend(
+                    algorithms=algorithms,
+                    products=valid_items,
+                    min_support=min_support,
+                    min_confidence=min_confidence,
+                    min_lift=min_lift,
+                    lift_relation=lift_relation,
+                    top_k=5,
+                )
                 if duplicate_items:
                     dedup_msg = f"Produk ganda di keranjang digabungkan: {', '.join(sorted(set(duplicate_items)))}."
                     warnings.append({"code": "DUPLICATE_PRODUCT_IN_BASKET", "transaction_id": tid, "message": dedup_msg})
                     row_notes.append(dedup_msg)
-                    val_status = "warning"
-                    val_label = "Valid (ada catatan)"
-                if no_rule_items or criteria_unmet_items:
-                    conf_pct = f"{min_confidence * 100:.0f}%"
-                    rel_note = "Lift > 1" if lift_relation == "positive" else f"min_lift={min_lift}"
-                    parts_note: list[str] = []
-                    if criteria_unmet_items:
-                        parts_note.append(f"belum memenuhi kriteria ({rel_note}, Confidence ≥ {conf_pct}): {', '.join(criteria_unmet_items)}")
-                    if no_rule_items:
-                        parts_note.append(f"belum tersedia aturan asosiasi: {', '.join(no_rule_items)}")
-                    msg = f"Produk valid ({'; '.join(parts_note)}). Tetap dapat diproses."
-                    warnings.append(
-                        {
-                            "code": "ITEMS_WITHOUT_RULES",
-                            "transaction_id": tid,
-                            "message": msg,
-                        }
-                    )
-                    row_notes.append(msg)
+
+                if rec_eval["status"] == "matched":
+                    val_status = "warning" if duplicate_items else "valid"
+                    val_label = "Valid (ada catatan)" if duplicate_items else "Valid"
+                    row_notes.insert(0, "Produk memiliki rekomendasi yang dapat ditawarkan.")
+                else:
+                    rc = rec_eval.get("reason_code")
+                    if rc == "ALL_RECOMMENDED_IN_BASKET":
+                        cond_msg = "Produk pelengkap yang sesuai sudah terdapat dalam transaksi."
+                        warn_code = "RECOMMENDATION_ALREADY_IN_BASKET"
+                    elif rc == "CRITERIA_NOT_MET":
+                        cond_msg = "Pola pembelian belum memenuhi kriteria rekomendasi aktif."
+                        warn_code = "CRITERIA_NOT_MET"
+                    else:
+                        cond_msg = "Belum tersedia pola rekomendasi untuk produk atau kombinasi ini."
+                        warn_code = "ITEMS_WITHOUT_RULES"
+                    warnings.append({"code": warn_code, "transaction_id": tid, "message": cond_msg})
+                    row_notes.insert(0, cond_msg)
                     val_status = "warning"
                     val_label = "Valid (ada catatan)"
 
@@ -685,12 +735,15 @@ class BatchService:
         ]
         top_product = top_products[0]["product"] if top_products else None
 
+        total_baskets_fmt = f"{total_baskets:,}".replace(",", ".")
+        matched_fmt = f"{matched_count:,}".replace(",", ".")
         if matched_count > 0 and top_product:
             match_pct = f"{match_rate * 100:.1f}".replace(".", ",")
+            top_cnt_fmt = f"{top_products[0]['basket_count']:,}".replace(",", ".")
             top_finding = (
-                f"Dari {total_baskets} transaksi yang dianalisis, {matched_count} transaksi ({match_pct}%) "
+                f"Dari {total_baskets_fmt} transaksi yang dianalisis, {matched_fmt} transaksi ({match_pct}%) "
                 f"memiliki rekomendasi produk tambahan. {top_product} menjadi produk yang paling sering direkomendasikan "
-                f"(muncul pada {top_products[0]['basket_count']} transaksi)."
+                f"(muncul pada {top_cnt_fmt} transaksi)."
             )
             opportunity = (
                 f"Pertimbangkan menempatkan {top_product} atau produk pelengkap hasil rekomendasi pada area kasir "
@@ -698,7 +751,7 @@ class BatchService:
             )
         else:
             top_finding = (
-                f"Dari {total_baskets} transaksi yang dianalisis, belum ada transaksi yang memperoleh "
+                f"Dari {total_baskets_fmt} transaksi yang dianalisis, belum ada transaksi yang memperoleh "
                 "rekomendasi produk tambahan berdasarkan kriteria hubungan positif yang digunakan."
             )
             opportunity = (

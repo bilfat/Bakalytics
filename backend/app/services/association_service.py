@@ -183,19 +183,23 @@ def classify_lift_relation(lift: float) -> str:
 
 def lift_relation_details(lift: float) -> dict[str, Any]:
     rel = classify_lift_relation(lift)
+    lift_str = f"{lift:.2f}".replace(".", ",")
     if rel == "positive":
         note = (
-            "Produk pasangan lebih sering muncul bersama produk yang dibeli dibandingkan "
-            "frekuensi pembeliannya secara keseluruhan."
+            "Produk pasangan lebih sering dibeli bersama produk yang dibeli dibandingkan "
+            "kebiasaan pembelian produk pasangan secara keseluruhan."
             if lift >= 1.2
-            else "Produk pasangan sedikit lebih sering muncul bersama produk yang dibeli "
-            "dibandingkan rata-rata kemunculannya secara keseluruhan (hubungan positif ringan–moderat)."
+            else "Produk pasangan sedikit lebih sering dibeli bersama produk yang dibeli "
+            "dibandingkan kebiasaan pembeliannya secara keseluruhan."
         )
         return {
             "relation": "positive",
             "label": "Hubungan pembelian positif",
-            "reason": f"Nilai Lift {lift:.2f}".replace(".", ",")
-            + " berada di atas 1, sehingga kedua produk muncul bersama lebih sering daripada jika pembelian terjadi secara independen.",
+            "ui_label": "Lebih Sering dari Biasanya",
+            "reason": (
+                f"Nilai Lift {lift_str}× berada di atas 1, yang menunjukkan produk pasangan lebih sering "
+                "dibeli bersama produk awal dibandingkan kebiasaan pembeliannya secara keseluruhan."
+            ),
             "note": note,
             "can_recommend": True,
         }
@@ -203,16 +207,23 @@ def lift_relation_details(lift: float) -> dict[str, Any]:
         return {
             "relation": "neutral",
             "label": "Hubungan pembelian netral",
-            "reason": "Nilai Lift sama dengan 1, sehingga tidak menunjukkan hubungan pembelian yang lebih tinggi atau lebih rendah dibandingkan kondisi independen.",
-            "note": "Kedua produk muncul bersama sesuai perkiraan frekuensi masing-masing.",
+            "ui_label": "Sesuai Kebiasaan Umum",
+            "reason": (
+                "Nilai Lift 1,00× menunjukkan pembelian bersama terjadi sesuai dengan kebiasaan pembelian "
+                "masing-masing produk secara umum."
+            ),
+            "note": "Kedua produk muncul bersama sesuai perkiraan frekuensi pembelian umumnya.",
             "can_recommend": False,
         }
     return {
         "relation": "negative",
         "label": "Hubungan pembelian negatif",
-        "reason": f"Nilai Lift {lift:.2f}".replace(".", ",")
-        + " berada di bawah 1, yang berarti kedua produk muncul bersama lebih jarang dibandingkan perkiraan frekuensi pembelian masing-masing.",
-        "note": "Tidak disarankan dijadikan rekomendasi promosi pasangan positif secara default.",
+        "ui_label": "Lebih Jarang dari Biasanya",
+        "reason": (
+            f"Nilai Lift {lift_str}× berada di bawah 1, yang berarti kedua produk muncul bersama "
+            "lebih jarang dibandingkan kebiasaan pembelian masing-masing secara keseluruhan."
+        ),
+        "note": "Tidak disarankan dijadikan rekomendasi produk pelengkap otomatis secara default.",
         "can_recommend": False,
     }
 
@@ -240,26 +251,39 @@ def build_rule_narrative(
     lift_str = f"{lift:.2f}".replace(".", ",")
     rel_info = lift_relation_details(lift)
 
-    meaning = (
-        f"Dari setiap 100 transaksi yang berisi {ant_str}, sekitar {approx_per_100} transaksi "
-        f"({conf_pct}%) juga berisi {cons_str}. Kombinasi ini muncul pada {sup_pct}% dari seluruh "
-        f"transaksi. {rel_info['reason']}"
-    )
     if rel_info["relation"] == "positive":
+        lift_sentence = (
+            f"Dengan Lift {lift_str}×, {cons_str} lebih sering dibeli ketika pelanggan juga "
+            f"membeli {ant_str}, dibandingkan kebiasaan pembelian {cons_str} secara keseluruhan."
+        )
         opportunity = (
             f"Pertimbangkan menawarkan {cons_str} sebagai pelengkap saat pelanggan membeli {ant_str} "
             f"atau mengujinya dalam penawaran bersama, sambil tetap memperhatikan stok dan minat pelanggan."
         )
     elif rel_info["relation"] == "neutral":
+        lift_sentence = (
+            f"Dengan Lift {lift_str}×, pembelian {cons_str} bersama {ant_str} terjadi sesuai "
+            "dengan kebiasaan pembelian umumnya."
+        )
         opportunity = (
-            f"Hubungan bersifat netral (Lift 1,00). Penawaran bersama antara {ant_str} dan {cons_str} "
-            f"sebaiknya diprioritaskan berdasarkan kebutuhan produk atau jam ramai toko, bukan kekuatan asosiasi."
+            f"Hubungan bersifat netral (Lift 1,00×). Penawaran bersama antara {ant_str} dan {cons_str} "
+            "sebaiknya dipertimbangkan dari kebutuhan pelanggan atau jam ramai toko, bukan kekuatan asosiasi."
         )
     else:
-        opportunity = (
-            f"Tidak disarankan mempromosikan {cons_str} sebagai paket pasangan dari {ant_str} karena "
-            f"hubungan pembeliannya negatif (Lift {lift_str} < 1; keduanya lebih jarang dibeli bersamaan)."
+        lift_sentence = (
+            f"Dengan Lift {lift_str}×, {cons_str} muncul bersama {ant_str} lebih jarang dibandingkan "
+            f"kebiasaan pembelian {cons_str} secara keseluruhan (hubungan pembelian negatif)."
         )
+        opportunity = (
+            f"Tidak disarankan mempromosikan {cons_str} sebagai pelengkap otomatis dari {ant_str} karena "
+            f"hubungan pembeliannya lebih jarang dari biasanya (Lift {lift_str}× < 1)."
+        )
+
+    meaning = (
+        f"Dari setiap 100 transaksi yang berisi {ant_str}, sekitar {approx_per_100} transaksi "
+        f"({conf_pct}%) juga berisi {cons_str}. Kombinasi ini muncul pada {sup_pct}% dari seluruh "
+        f"transaksi. {lift_sentence}"
+    )
     return {"meaning": meaning, "opportunity": opportunity}
 
 
@@ -440,6 +464,7 @@ class AssociationService:
         algorithms: list[str],
         products: list[str] | None = None,
         consequent_products: list[str] | None = None,
+        q: str = "",
         match_mode: str = "subset",
         min_support: float = 0.0,
         min_confidence: float = 0.0,
@@ -451,6 +476,7 @@ class AssociationService:
     ) -> dict[str, Any]:
         query_lower = {p.strip().lower() for p in (products or []) if p.strip()}
         cons_lower = {p.strip().lower() for p in (consequent_products or []) if p.strip()}
+        text_q = (q or "").strip().lower()
         results: list[dict[str, Any]] = []
         for aid in algorithms:
             adapter = self.adapters.get(aid)
@@ -465,6 +491,11 @@ class AssociationService:
                     continue
                 if not matches_lift_relation(r.lift, lift_relation):
                     continue
+                if text_q:
+                    in_ant = any(text_q in a for a in r.antecedent_lower)
+                    in_cons = any(text_q in c for c in r.consequent_lower)
+                    if not (in_ant or in_cons):
+                        continue
                 if query_lower:
                     if match_mode == "exact":
                         if r.antecedent_lower != query_lower:
@@ -801,12 +832,44 @@ class AssociationService:
     ) -> dict[str, Any]:
         req_lower = {p.strip().lower() for p in (contains_products or []) if p.strip()}
         bundles_map: dict[frozenset[str], dict[str, Any]] = {}
+        available_sizes_set: set[int] = set()
+
+        # Pre-index rules per itemset key so bundle insights can honestly link actual Lift rules if present
+        rules_by_itemset: dict[frozenset[str], dict[tuple[tuple[str, ...], tuple[str, ...]], dict[str, Any]]] = {}
+        for aid in algorithms:
+            adapter = self.adapters.get(aid)
+            if not adapter or adapter.status != "ready":
+                continue
+            for r in adapter.rules:
+                union_key = r.antecedent_lower | r.consequent_lower
+                pair_map = rules_by_itemset.setdefault(union_key, {})
+                pk = (r.antecedent, r.consequent)
+                rel = lift_relation_details(r.lift)
+                narr = build_rule_narrative(r.antecedent, r.consequent, r.support, r.confidence, r.lift)
+                if pk not in pair_map:
+                    pair_map[pk] = {
+                        "antecedent": list(r.antecedent),
+                        "consequent": list(r.consequent),
+                        "direction": f"{' + '.join(r.antecedent)} → {' + '.join(r.consequent)}",
+                        "support": r.support,
+                        "confidence": r.confidence,
+                        "lift": r.lift,
+                        "lift_relation": rel["relation"],
+                        "lift_relation_label": rel["label"],
+                        "ui_label": rel["ui_label"],
+                        "meaning": narr["meaning"],
+                        "algorithms": [aid],
+                    }
+                elif aid not in pair_map[pk]["algorithms"]:
+                    pair_map[pk]["algorithms"].append(aid)
 
         for aid in algorithms:
             adapter = self.adapters.get(aid)
             if not adapter or adapter.status != "ready":
                 continue
             for itemset in adapter.itemsets:
+                if itemset.size >= 2:
+                    available_sizes_set.add(itemset.size)
                 if itemset.size < max(2, int(min_size)) or itemset.size > int(max_size):
                     continue
                 if itemset.support < min_support - 1e-12:
@@ -825,6 +888,7 @@ class AssociationService:
                 if entry is None:
                     bundles_map[itemset.items_lower] = {
                         "items": list(itemset.items),
+                        "items_lower": itemset.items_lower,
                         "size": itemset.size,
                         "support": itemset.support,
                         "count": actual_count if actual_count is not None else est_count,
@@ -846,22 +910,51 @@ class AssociationService:
         bundles = list(bundles_map.values())
         for b in bundles:
             b["algorithms"].sort()
+            item_key = b.pop("items_lower")
+            linked = sorted(
+                rules_by_itemset.get(item_key, {}).values(),
+                key=lambda x: (-x["lift"], -x["confidence"]),
+            )
+            for lr in linked:
+                lr["algorithms"].sort()
+            b["linked_rules"] = linked
+            b["has_association_rule"] = len(linked) > 0
+
             sup_pct = f"{b['support'] * 100:.2f}".replace(".", ",")
-            items_txt = " dan ".join(b["items"]) if b["size"] == 2 else ", ".join(b["items"][:-1]) + f", serta {b['items'][-1]}"
+            count_fmt = f"{b['count']:,}".replace(",", ".")
+            denom_fmt = f"{b['denominator']:,}".replace(",", ".")
+            items_txt = (
+                " dan ".join(b["items"])
+                if b["size"] == 2
+                else ", ".join(b["items"][:-1]) + f", serta {b['items'][-1]}"
+            )
             count_note = (
-                f"perkiraan sekitar {b['count']} transaksi (dihitung dari Support {sup_pct}% terhadap {b['denominator']:,} transaksi)".replace(",", ".")
+                f"perkiraan sekitar {count_fmt} transaksi (dihitung dari Support {sup_pct}% terhadap {denom_fmt} transaksi)"
                 if b["count_is_estimated"]
-                else f"{b['count']} transaksi historis aktual (dari {b['denominator']:,} transaksi)".replace(",", ".")
+                else f"{count_fmt} transaksi historis aktual (dari {denom_fmt} transaksi)"
             )
             b["interpretation"] = (
-                f"Kombinasi {items_txt} muncul bersama pada {count_note}. Kombinasi ini dapat "
-                "dipertimbangkan sebagai ide paket produk karena sering dibeli dalam keranjang yang sama, "
-                "meskipun tingkat keuntungan tetap bergantung pada harga dan biaya produk."
+                f"Kombinasi {items_txt} muncul bersama pada {count_note}. "
+                "Popularitas paket ini menunjukkan seberapa sering produk dibeli dalam keranjang yang sama, "
+                "sedangkan tingkat keuntungan tetap bergantung pada harga dan biaya produk."
             )
-            b["idea"] = (
-                f"Uji tampilan produk berdekatan di etalase atau tawarkan sebagai paket kombo { ' + '.join(b['items']) } "
-                "pada jam operasional ramai sesuai ketersediaan stok."
-            )
+            if any(lr["lift_relation"] == "positive" for lr in linked):
+                b["idea"] = (
+                    "Kombinasi ini dapat dipertimbangkan untuk uji coba paket penjualan karena memiliki "
+                    "pola hubungan pembelian yang positif."
+                )
+            elif linked:
+                b["idea"] = (
+                    "Kombinasi ini pernah dibeli bersama dalam sejumlah transaksi, tetapi tidak menunjukkan "
+                    "hubungan pembelian yang positif. Pertimbangkan kesesuaian produk dan kebutuhan pelanggan "
+                    "sebelum menjadikannya paket promosi."
+                )
+            else:
+                b["idea"] = (
+                    "Kombinasi ini sering ditemukan dalam data historis (aturan asosiasi dan nilai Lift tidak "
+                    "tersedia pada ambang batas aktif). Pertimbangkan kesesuaian produk, minat pelanggan, dan "
+                    "ketersediaan stok bila ingin diuji sebagai paket."
+                )
 
         if sort == "size_desc":
             bundles.sort(key=lambda x: (-x["size"], -x["support"], x["items"]))
@@ -880,6 +973,7 @@ class AssociationService:
             "page_size": page_size,
             "total": total,
             "total_pages": max(1, (total + page_size - 1) // page_size),
+            "available_sizes": sorted(available_sizes_set) if available_sizes_set else [2, 3],
             "size_summary": {
                 str(k): sum(1 for b in bundles if b["size"] == k)
                 for k in sorted({b["size"] for b in bundles})

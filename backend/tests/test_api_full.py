@@ -441,6 +441,92 @@ def test_association_user_decisions_and_workflows(client):
     assert b_ec["items"][0]["count"] == 852 and b_ec["items"][0]["count_is_estimated"] is True
 
 
+def test_final_refinement_scenarios(client):
+    """Verify equal/tie cluster batch summaries, Toast+Coffee preview note, custom product scopes, and bundle linked Lift."""
+    # 1. Clustering batch with 3 clusters evenly distributed (1, 1, 1) -> Condition C (uniform, NO single forced leader)
+    uniform_csv = (
+        "transaction_id,product,quantity,date_time\n"
+        "U01,Roti Cokelat,1,2017-03-01T10:00:00\n"
+        "U02,Kopi Susu,1,2017-03-01T15:30:00\n"
+        "U03,Roti Keju,5,2017-03-01T13:00:00\n"
+    ).encode("utf-8")
+    pu = client.post(
+        "/api/v1/clustering/batch/preview",
+        data={"file": (io.BytesIO(uniform_csv), "uniform.csv"), "algorithms": "kmeans"},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    assert pu["ready"] is True  # Custom products ("Roti Cokelat") succeed cleanly in clustering
+    ru = client.post(
+        "/api/v1/clustering/batch/predict",
+        data={"file": (io.BytesIO(uniform_csv), "uniform.csv"), "algorithms": "kmeans", "preview_digest": pu["preview_digest"]},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    km_uni = ru["by_algorithm"]["kmeans"]
+    assert km_uni["dominance_type"] == "uniform"
+    assert "tersebar merata" in km_uni["top_finding"].lower()
+
+    # 2. Clustering batch with 2 clusters tied for highest (1, 1, 0) -> Condition B (tie mentions BOTH)
+    tie_csv = (
+        "transaction_id,product,quantity,date_time\n"
+        "T01,Roti Cokelat,1,2017-03-01T10:00:00\n"
+        "T02,Roti Keju,1,2017-03-01T15:30:00\n"
+    ).encode("utf-8")
+    pt = client.post(
+        "/api/v1/clustering/batch/preview",
+        data={"file": (io.BytesIO(tie_csv), "tie.csv"), "algorithms": "kmeans"},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    rt = client.post(
+        "/api/v1/clustering/batch/predict",
+        data={"file": (io.BytesIO(tie_csv), "tie.csv"), "algorithms": "kmeans", "preview_digest": pt["preview_digest"]},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    km_tie = rt["by_algorithm"]["kmeans"]
+    assert km_tie["dominance_type"] == "tie"
+    assert "Pembelian Pagi Hari" in km_tie["top_finding"] and "Pembelian Sore Hari" in km_tie["top_finding"]
+
+    # 3. Association batch with Roti Cokelat -> blocked as unrecognized catalog product
+    roti_csv = "transaction_id,products\nA01,Roti Cokelat\n".encode("utf-8")
+    pa_bad = client.post(
+        "/api/v1/association/batch/preview",
+        data={"file": (io.BytesIO(roti_csv), "roti.csv"), "algorithms": "fpgrowth"},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    assert pa_bad["ready"] is False
+    assert "Roti Cokelat" in pa_bad["errors"][0]["message"]
+
+    # 4. Association batch preview with Toast, Coffee -> ALL_RECOMMENDED_IN_BASKET message (NOT criteria failed!)
+    tc_csv = 'transaction_id,products\n00104,"Toast, Coffee"\n00101,"Toast, Cake"\n'.encode("utf-8")
+    ptc = client.post(
+        "/api/v1/association/batch/preview",
+        data={"file": (io.BytesIO(tc_csv), "tc.csv"), "algorithms": "eclat,fpgrowth"},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    assert ptc["ready"] is True
+    b_map = {b["transaction_id"]: b for b in ptc["sample_baskets"]}
+    assert b_map["00104"]["note"] == "Produk pelengkap yang sesuai sudah terdapat dalam transaksi."
+    assert b_map["00101"]["note"] == "Produk memiliki rekomendasi yang dapat ditawarkan."
+
+    # 5. Bundles: available_sizes stays [2, 3] when filtered to size=3, Coffee+Tea links Tea->Coffee (Lift < 1), Bread+Coffee has no linked rule
+    b_sz3 = client.post(
+        "/api/v1/association/bundles/query",
+        json={"algorithms": ["fpgrowth"], "min_size": 3, "max_size": 3, "page_size": 50},
+    ).get_json()["data"]
+    assert b_sz3["available_sizes"] == [2, 3]
+
+    b_all = client.post(
+        "/api/v1/association/bundles/query",
+        json={"algorithms": ["fpgrowth"], "min_size": 2, "max_size": 3, "page_size": 100},
+    ).get_json()["data"]["items"]
+    by_pair = {tuple(x["items"]): x for x in b_all}
+    assert by_pair[("Bread", "Coffee")]["has_association_rule"] is False
+    assert by_pair[("Bread", "Coffee")]["linked_rules"] == []
+    ct = by_pair[("Coffee", "Tea")]
+    assert ct["has_association_rule"] is True
+    assert ct["linked_rules"][0]["lift"] == pytest.approx(0.7308, abs=0.001)
+    assert ct["linked_rules"][0]["lift_relation"] == "negative"
+
+
 def test_export_formula_injection_and_models_endpoint(client):
     """UT-17: CSV/XLSX formula-injection sanitization + GET /api/v1/models."""
     assert sanitize_cell("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"

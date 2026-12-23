@@ -419,19 +419,21 @@ class ClusteringService:
 
         same_item_profile = item_diff <= 0.5
         same_time_profile = time_diff_min <= 75.0
+        km_items_str = f"{km_items:.2f}".replace(".", ",")
+        ah_items_str = f"{ah_items:.2f}".replace(".", ",")
         if same_item_profile and same_time_profile:
             alignment = "serupa"
             summary = (
                 f"Kedua metode memetakan transaksi Anda ke kelompok dengan profil yang serupa: "
-                f"K-Means menempatkannya pada kelompok dengan rata-rata {km_items:.2f} produk sekitar pukul {km_time_disp}, "
-                f"sedangkan Agglomerative Hierarchical pada rata-rata {ah_items:.2f} produk sekitar pukul {ah_time_disp}."
+                f"K-Means menempatkannya pada kelompok dengan rata-rata {km_items_str} produk sekitar pukul {km_time_disp}, "
+                f"sedangkan Agglomerative Hierarchical pada rata-rata {ah_items_str} produk sekitar pukul {ah_time_disp}."
             )
         elif same_item_profile or same_time_profile:
             alignment = "sebagian_serupa"
             shift_note = (
-                f"rata-rata jumlah produknya berdekatan ({km_items:.2f} vs {ah_items:.2f} produk), namun pusat jam kelompok bergeser ({km_time_disp} vs {ah_time_disp})"
+                f"rata-rata jumlah produknya berdekatan ({km_items_str} vs {ah_items_str} produk), namun pusat jam kelompok bergeser ({km_time_disp} vs {ah_time_disp})"
                 if same_item_profile
-                else f"pusat jam pembeliannya berdekatan ({km_time_disp} vs {ah_time_disp}), namun rata-rata jumlah produk kelompoknya berbeda ({km_items:.2f} vs {ah_items:.2f} produk)"
+                else f"pusat jam pembeliannya berdekatan ({km_time_disp} vs {ah_time_disp}), namun rata-rata jumlah produk kelompoknya berbeda ({km_items_str} vs {ah_items_str} produk)"
             )
             summary = (
                 f"Hasil kedua metode menunjukkan kesamaan sebagian karena {shift_note}. "
@@ -440,8 +442,8 @@ class ClusteringService:
         else:
             alignment = "berbeda"
             summary = (
-                f"Karakteristik kelompok hasil kedua metode berbeda: kelompok K-Means memiliki rata-rata {km_items:.2f} produk pukul {km_time_disp}, "
-                f"sedangkan kelompok Agglomerative Hierarchical memiliki rata-rata {ah_items:.2f} produk pukul {ah_time_disp}. "
+                f"Karakteristik kelompok hasil kedua metode berbeda: kelompok K-Means memiliki rata-rata {km_items_str} produk pukul {km_time_disp}, "
+                f"sedangkan kelompok Agglomerative Hierarchical memiliki rata-rata {ah_items_str} produk pukul {ah_time_disp}. "
                 f"Perbedaan ini wajar terjadi karena masing-masing algoritma menggunakan pendekatan pengelompokan yang berbeda."
             )
 

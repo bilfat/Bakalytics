@@ -69,6 +69,7 @@ def query_rules():
         algorithms=algs,
         products=[str(p) for p in products],
         consequent_products=[str(p) for p in cons_products],
+        q=str(body.get("q") or ""),
         match_mode=match_mode,
         min_support=_parse_float(body.get("min_support"), 0.0, "min_support", 0.0, 1.0),
         min_confidence=_parse_float(body.get("min_confidence"), 0.0, "min_confidence", 0.0, 1.0),
