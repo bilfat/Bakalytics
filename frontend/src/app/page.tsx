@@ -90,6 +90,22 @@ export default function LandingPage() {
 
   return (
     <PageEnter className="container">
+      <div className={styles.topBrandBar}>
+        <img
+          src="/brand/logo.png"
+          alt="Logo Bakalytics"
+          width={36}
+          height={36}
+          className={styles.topBrandLogo}
+        />
+        <div>
+          <span className={styles.topWordmark}>
+            Baka<span className={styles.topWordmarkAccent}>lytics</span>
+          </span>
+          <span className={styles.topTagline}>Studi Kasus The Bread Basket</span>
+        </div>
+      </div>
+
       <section className={styles.hero}>
         <div className={styles.heroText}>
           <h1 className={styles.heroTitle}>

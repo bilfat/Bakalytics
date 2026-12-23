@@ -12,9 +12,9 @@ export function PageEnter({ children, className }: { children: ReactNode; classN
   return (
     <motion.div
       className={className}
-      initial={reduced ? false : { opacity: 0, y: 6 }}
+      initial={reduced ? false : { opacity: 1, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: reduced ? 0 : 0.22, ease: "easeOut" }}
+      transition={{ duration: reduced ? 0 : 0.2, ease: "easeOut" }}
     >
       {children}
     </motion.div>

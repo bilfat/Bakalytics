@@ -4,10 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Menu, X } from "lucide-react";
+import { Home, Menu, X } from "lucide-react";
 import styles from "./Navbar.module.css";
 
 const NAV_ITEMS = [
+  { href: "/", label: "Beranda", isHome: true },
   { href: "/dashboard", label: "Dashboard" },
   { href: "/dataset", label: "Eksplorasi Dataset" },
   { href: "/clustering", label: "Pola Belanja" },
@@ -17,17 +18,21 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const isLanding = pathname === "/";
   const [open, setOpen] = useState(false);
   const reduced = useReducedMotion();
 
+  const headerRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const linkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
   const hadActiveRef = useRef(false);
   const [pill, setPill] = useState<{ left: number; width: number; animate: boolean } | null>(null);
 
-  const activeHref =
-    NAV_ITEMS.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.href ??
-    null;
+  const activeHref = isLanding
+    ? null
+    : NAV_ITEMS.find(
+        (item) => !item.isHome && (pathname === item.href || pathname.startsWith(`${item.href}/`))
+      )?.href ?? null;
 
   const measurePill = useCallback(
     (allowAnimate: boolean) => {
@@ -68,12 +73,27 @@ export function Navbar() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("touchstart", onOutside, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("touchstart", onOutside);
+    };
   }, [open]);
 
+  if (isLanding) {
+    return null;
+  }
+
   return (
-    <header className={styles.wrapper}>
+    <header ref={headerRef} className={styles.wrapper}>
       <nav className={`container ${styles.bar}`} aria-label="Navigasi utama">
         <Link href="/" className={styles.brand} onClick={() => setOpen(false)}>
           <img
@@ -111,7 +131,10 @@ export function Navbar() {
                   aria-current={active ? "page" : undefined}
                   className={`${styles.link} ${active ? styles.linkActiveText : ""}`}
                 >
-                  <span className={styles.linkLabel}>{item.label}</span>
+                  <span className={styles.linkLabel}>
+                    {item.isHome && <Home size={15} aria-hidden="true" />}
+                    {item.label}
+                  </span>
                 </Link>
               </li>
             );
@@ -122,7 +145,7 @@ export function Navbar() {
           type="button"
           className={styles.mobileToggle}
           aria-expanded={open}
-          aria-controls="mobile-nav-drawer"
+          aria-controls="mobile-nav-dropdown"
           aria-label={open ? "Tutup menu navigasi" : "Buka menu navigasi"}
           onClick={() => setOpen((v) => !v)}
         >
@@ -133,60 +156,37 @@ export function Navbar() {
 
       <AnimatePresence>
         {open && (
-          <div className={styles.drawerPortal}>
-            <motion.div
-              className={styles.backdrop}
-              initial={reduced ? false : { opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={reduced ? undefined : { opacity: 0 }}
-              transition={{ duration: reduced ? 0 : 0.2 }}
-              onClick={() => setOpen(false)}
-              aria-hidden="true"
-            />
-            <motion.aside
-              id="mobile-nav-drawer"
-              aria-label="Menu navigasi mobile"
-              className={styles.drawer}
-              initial={reduced ? false : { x: "100%" }}
-              animate={{ x: 0 }}
-              exit={reduced ? undefined : { x: "100%" }}
-              transition={
-                reduced
-                  ? { duration: 0 }
-                  : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
-              }
-            >
-              <div className={styles.drawerHeader}>
-                <span className={styles.wordmark}>
-                  Baka<span className={styles.accent}>lytics</span>
-                </span>
-                <button
-                  type="button"
-                  className={styles.drawerClose}
-                  aria-label="Tutup menu"
-                  onClick={() => setOpen(false)}
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              <div className={styles.drawerLinks}>
-                {NAV_ITEMS.map((item) => {
-                  const active = item.href === activeHref;
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      aria-current={active ? "page" : undefined}
-                      className={`${styles.mobileLink} ${active ? styles.mobileLinkActive : ""}`}
-                      onClick={() => setOpen(false)}
-                    >
-                      {item.label}
-                    </Link>
-                  );
-                })}
-              </div>
-            </motion.aside>
-          </div>
+          <motion.div
+            id="mobile-nav-dropdown"
+            aria-label="Menu navigasi mobile"
+            className={`container ${styles.mobileDropdownWrap}`}
+            initial={reduced ? false : { opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduced ? undefined : { opacity: 0, y: -8, scale: 0.98 }}
+            transition={
+              reduced
+                ? { duration: 0 }
+                : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+            }
+          >
+            <div className={styles.mobileDropdown}>
+              {NAV_ITEMS.map((item) => {
+                const active = item.href === activeHref;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={`${styles.mobileLink} ${active ? styles.mobileLinkActive : ""}`}
+                    onClick={() => setOpen(false)}
+                  >
+                    {item.isHome && <Home size={16} aria-hidden="true" />}
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
     </header>

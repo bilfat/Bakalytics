@@ -25,6 +25,7 @@ export function Footer() {
           Better Baskets. Studi kasus <em>The Bread Basket</em>.
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
+          <Link href="/">Halaman Awal</Link>
           <Link href="/dashboard">Dashboard</Link>
           <Link href="/dataset">Dataset</Link>
           <Link href="/clustering">Pola Belanja</Link>

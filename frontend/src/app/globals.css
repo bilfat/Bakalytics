@@ -94,7 +94,7 @@
 
 @media (max-width: 639px) {
   :root {
-    --gutter: 14px;
+    --gutter: 16px;
   }
 }
 
