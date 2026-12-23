@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Download,
   Minus,
   Plus,
@@ -12,12 +13,14 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
   Cell,
-  Legend,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
 import { PageEnter, ResultReveal } from "@/components/MotionPrimitives";
 import { ProductPicker } from "@/components/ProductPicker";
@@ -31,7 +34,6 @@ import {
 } from "@/lib/api";
 import {
   algColor,
-  algGradient,
   algLabel,
   fmtDateTime24,
   fmtDec2,
@@ -40,11 +42,13 @@ import {
   fmtPct1,
 } from "@/lib/format";
 
-type TabId = "profiles" | "manual" | "cart" | "batch";
+type TabId = "profiles" | "single" | "batch";
+type SingleInputMode = "manual" | "cart";
 
 interface ClusterProfile {
   cluster_id: number;
   label: string;
+  display_label?: string;
   count: number;
   share: number;
   mean_jumlah_item: number;
@@ -53,6 +57,9 @@ interface ClusterProfile {
   mean_jam_display: string;
   weekend_share: number;
   stats_summary: string;
+  characteristics?: string;
+  business_opportunity?: string;
+  meaning?: string;
   sample_transactions?: Array<{
     transaction_id: string;
     date_time: string;
@@ -80,17 +87,45 @@ interface PredictResultItem {
   status: string;
   cluster_id: number;
   cluster_label: string;
+  display_label?: string;
+  characteristics?: string;
+  business_opportunity?: string;
+  meaning?: string;
   inference_strategy: string;
   distance_to_centroid?: number;
   nearest_distance?: number;
+  nearest_reference_index?: number;
   profile_summary?: ClusterProfile;
   reason?: string;
 }
 
+interface ComparisonPayload {
+  alignment: "serupa" | "sebagian_serupa" | "berbeda";
+  same_display_label: boolean;
+  item_mean_diff: number;
+  time_mean_diff_minutes: number;
+  kmeans_summary: {
+    display_label: string;
+    mean_jumlah_item: number;
+    mean_jam_display: string;
+  };
+  agglomerative_summary: {
+    display_label: string;
+    mean_jumlah_item: number;
+    mean_jam_display: string;
+  };
+  summary: string;
+}
+
 interface PredictPayload {
   mode: string;
-  input_features: { jumlah_item: number; jam_transaksi: number; jam_display: string };
+  input_features: {
+    jumlah_item: number;
+    jam_transaksi: number;
+    jam_display: string;
+  };
   results: Record<string, PredictResultItem>;
+  comparison?: ComparisonPayload | null;
 }
 
 interface BatchPreview {
@@ -99,6 +134,10 @@ interface BatchPreview {
   summary: {
     total_rows: number;
     total_transactions: number;
+    total_uploaded_transactions?: number;
+    valid_transactions?: number;
+    failed_transactions?: number;
+    out_of_range_count?: number;
     error_count: number;
     warning_count: number;
   };
@@ -113,10 +152,38 @@ interface BatchPreview {
   warnings: Array<{ code?: string; transaction_id?: string; message: string }>;
 }
 
+interface BatchAlgoDistributionItem {
+  cluster_id: number;
+  cluster_label: string;
+  display_label: string;
+  count: number;
+  share: number;
+  percentage: number;
+  characteristics?: string;
+  business_opportunity?: string;
+  mean_jumlah_item?: number;
+  mean_jam_display?: string;
+}
+
 interface BatchRun {
   algorithms: string[];
   total_transactions: number;
+  summary?: {
+    total_uploaded_transactions: number;
+    succeeded: number;
+    failed: number;
+    out_of_range_count: number;
+  };
   distribution: Record<string, Record<string, number>>;
+  by_algorithm?: Record<
+    string,
+    {
+      cluster_count: number;
+      distribution: BatchAlgoDistributionItem[];
+      top_finding: string;
+      opportunity: string;
+    }
+  >;
   results: Array<{
     transaction_id: string;
     jumlah_item: number;
@@ -124,48 +191,98 @@ interface BatchRun {
     out_of_range: boolean;
     predictions: Record<string, PredictResultItem>;
   }>;
+  warnings?: Array<{ code?: string; transaction_id?: string; message: string }>;
 }
 
-const PIE_COLORS = ["#D96C92", "#8A5A44", "#E8B4C4"];
+const CLUSTER_COLORS = ["#D96C92", "#8A5A44", "#7C6BD9"];
+const BATCH_PREVIEW_CAP = 100;
+
+function formatShortLabel(label: string): string {
+  if (label === "Pembelian Lebih Banyak di Siang Hari") return "Siang (Banyak Produk)";
+  if (label === "Pembelian Ringan Siang–Sore Hari") return "Ringan Siang–Sore";
+  if (label === "Pembelian Ringan Pagi Hari") return "Ringan Pagi Hari";
+  if (label === "Pembelian Pagi Hari") return "Pagi Hari";
+  if (label === "Pembelian Sore Hari") return "Sore Hari";
+  return label;
+}
+
+const FALLBACK_DISPLAY_LABELS: Record<string, Record<number, string>> = {
+  kmeans: {
+    0: "Pembelian Pagi Hari",
+    1: "Pembelian Sore Hari",
+    2: "Pembelian Lebih Banyak di Siang Hari",
+  },
+  agglomerative: {
+    0: "Pembelian Lebih Banyak di Siang Hari",
+    1: "Pembelian Ringan Siang–Sore Hari",
+    2: "Pembelian Ringan Pagi Hari",
+  },
+};
+
+function resolveDisplayLabel(algorithm: string, clusterId: number, displayLabel?: string, rawLabel?: string): string {
+  return displayLabel || FALLBACK_DISPLAY_LABELS[algorithm]?.[clusterId] || rawLabel || `Kelompok ${clusterId}`;
+}
+
+function resolveInitialTab(rawTab: string | null): TabId {
+  if (rawTab === "batch") return "batch";
+  if (rawTab === "single" || rawTab === "manual" || rawTab === "cart") return "single";
+  return "profiles";
+}
 
 function ClusteringInner() {
   const router = useRouter();
   const sp = useSearchParams();
-  const rawTab = sp.get("tab") as TabId | null;
-  const tab: TabId =
-    rawTab && ["profiles", "manual", "cart", "batch"].includes(rawTab) ? rawTab : "profiles";
+  const rawTab = sp.get("tab");
+  const rawMode = sp.get("mode");
+  const tab: TabId = resolveInitialTab(rawTab);
 
+  const [singleMode, setSingleMode] = useState<SingleInputMode>(
+    rawTab === "cart" || rawMode === "cart" ? "cart" : "manual"
+  );
   const [selectedAlgs, setSelectedAlgs] = useState<string[]>(["kmeans", "agglomerative"]);
   const [profiles, setProfiles] = useState<ProfilesPayload | null>(null);
+  const [profilesErr, setProfilesErr] = useState<string | null>(null);
 
-  // Manual state
+  // Manual form state
   const [jumlahItem, setJumlahItem] = useState("2");
   const [jam, setJam] = useState("10:30");
-  const [manualRes, setManualRes] = useState<PredictPayload | null>(null);
-  const [manualWarn, setManualWarn] = useState<string[]>([]);
-  const [manualErr, setManualErr] = useState<string | null>(null);
-  const [manualBusy, setManualBusy] = useState(false);
 
-  // Cart state
+  // Cart builder state
   const [cartNames, setCartNames] = useState<string[]>(["Coffee", "Pastry"]);
   const [cartQty, setCartQty] = useState<Record<string, number>>({ Coffee: 1, Pastry: 1 });
   const [cartJam, setCartJam] = useState("10:30");
-  const [cartRes, setCartRes] = useState<PredictPayload | null>(null);
-  const [cartWarn, setCartWarn] = useState<string[]>([]);
-  const [cartErr, setCartErr] = useState<string | null>(null);
-  const [cartBusy, setCartBusy] = useState(false);
 
-  // Batch state
+  // Unified single-transaction prediction state
+  const [singleRes, setSingleRes] = useState<PredictPayload | null>(null);
+  const [singleWarn, setSingleWarn] = useState<string[]>([]);
+  const [singleErr, setSingleErr] = useState<string | null>(null);
+  const [singleBusy, setSingleBusy] = useState(false);
+
+  // Batch analysis state
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<BatchPreview | null>(null);
   const [batchRes, setBatchRes] = useState<BatchRun | null>(null);
   const [batchErr, setBatchErr] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [visibleBatchRows, setVisibleBatchRows] = useState(BATCH_PREVIEW_CAP);
+
+  useEffect(() => {
+    if (rawTab === "cart" || rawMode === "cart") {
+      setSingleMode("cart");
+    } else if (rawTab === "manual" || rawMode === "manual") {
+      setSingleMode("manual");
+    }
+  }, [rawTab, rawMode]);
 
   useEffect(() => {
     apiGet<ProfilesPayload>("/clustering/profiles")
-      .then((r) => setProfiles(r.data))
-      .catch(() => {});
+      .then((r) => {
+        setProfiles(r.data);
+        setProfilesErr(null);
+      })
+      .catch((err) => {
+        setProfilesErr((err as ApiClientError).message || "Gagal memuat ringkasan pola belanja.");
+      });
   }, []);
 
   const toggleAlg = (aid: string) => {
@@ -181,11 +298,17 @@ function ClusteringInner() {
 
   const switchTab = (next: TabId) => router.push(`/clustering?tab=${next}`);
 
+  const switchSingleMode = (mode: SingleInputMode) => {
+    setSingleMode(mode);
+    setSingleErr(null);
+    router.replace(`/clustering?tab=single&mode=${mode}`, { scroll: false });
+  };
+
   const runManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    setManualBusy(true);
-    setManualErr(null);
-    setManualWarn([]);
+    setSingleBusy(true);
+    setSingleErr(null);
+    setSingleWarn([]);
     try {
       const res = await apiPostJson<PredictPayload>("/clustering/predict", {
         mode: "manual",
@@ -193,23 +316,23 @@ function ClusteringInner() {
         jam_transaksi: jam,
         algorithms: selectedAlgs,
       });
-      setManualRes(res.data);
-      setManualWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      setSingleRes(res.data);
+      setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
     } catch (err) {
-      setManualErr((err as ApiClientError).message);
+      setSingleErr((err as ApiClientError).message);
     } finally {
-      setManualBusy(false);
+      setSingleBusy(false);
     }
   };
 
   const runCart = async () => {
     if (cartNames.length === 0) {
-      setCartErr("Pilih minimal satu produk terlebih dahulu.");
+      setSingleErr("Pilih minimal satu produk terlebih dahulu untuk menyusun keranjang.");
       return;
     }
-    setCartBusy(true);
-    setCartErr(null);
-    setCartWarn([]);
+    setSingleBusy(true);
+    setSingleErr(null);
+    setSingleWarn([]);
     try {
       const res = await apiPostJson<PredictPayload>("/clustering/predict", {
         mode: "cart",
@@ -217,12 +340,12 @@ function ClusteringInner() {
         jam_transaksi: cartJam,
         algorithms: selectedAlgs,
       });
-      setCartRes(res.data);
-      setCartWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
+      setSingleRes(res.data);
+      setSingleWarn(res.warnings.map((w) => (typeof w === "string" ? w : w.message || "")));
     } catch (err) {
-      setCartErr((err as ApiClientError).message);
+      setSingleErr((err as ApiClientError).message);
     } finally {
-      setCartBusy(false);
+      setSingleBusy(false);
     }
   };
 
@@ -231,6 +354,7 @@ function ClusteringInner() {
     setBatchBusy(true);
     setBatchErr(null);
     setBatchRes(null);
+    setVisibleBatchRows(BATCH_PREVIEW_CAP);
     const fd = new FormData();
     fd.append("file", f);
     fd.append("algorithms", selectedAlgs.join(","));
@@ -249,6 +373,7 @@ function ClusteringInner() {
     if (!file || !preview) return;
     setBatchBusy(true);
     setBatchErr(null);
+    setVisibleBatchRows(BATCH_PREVIEW_CAP);
     const fd = new FormData();
     fd.append("file", file);
     fd.append("algorithms", selectedAlgs.join(","));
@@ -263,93 +388,296 @@ function ClusteringInner() {
     }
   };
 
-  const renderResultCards = (payload: PredictPayload, warnings: string[]) => (
-    <ResultReveal>
-      {warnings.map((w, i) => (
-        <div key={i} className="alertBox alertWarning" role="alert" style={{ marginBottom: 14 }}>
-          <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-          <span>{w}</span>
-        </div>
-      ))}
-      <div
-        className="insetBlock"
-        style={{ marginBottom: 14, fontSize: "0.88rem", color: "var(--prose-roast)" }}
-      >
-        Data yang dicek: <strong>{payload.input_features.jumlah_item} produk</strong> • pukul{" "}
-        <strong>{payload.input_features.jam_display}</strong>
-      </div>
-      <div style={{ display: "grid", gap: 14 }}>
-        {Object.values(payload.results).map((r) => (
-          <div
-            key={r.algorithm}
-            className="resultCard"
-            style={{ background: algGradient(r.algorithm) }}
-          >
-            <div style={{ position: "relative", zIndex: 1 }}>
-              <div style={{ fontSize: "0.82rem", opacity: 0.92, fontWeight: 600 }}>
-                {algLabel(r.algorithm)} •{" "}
-                {r.inference_strategy === "nearest_neighbor_reference"
-                  ? "Dicocokkan dengan transaksi historis paling mirip"
-                  : "Dicocokkan dengan rata-rata kelompok"}
-              </div>
-              <h3 style={{ color: "#FFFFFF", fontSize: "1.4rem", marginTop: 6 }}>
-                {r.cluster_label}
-              </h3>
-              <p style={{ color: "rgba(255,255,255,0.94)", fontSize: "0.9rem", marginTop: 8 }}>
-                {r.profile_summary?.stats_summary || `Kelompok ${r.cluster_id}`}
-              </p>
-              <div style={{ marginTop: 10, fontSize: "0.82rem", opacity: 0.92 }}>
-                {r.distance_to_centroid != null && (
-                  <>Jarak kemiripan ke pusat kelompok: {fmtDec2(r.distance_to_centroid)}</>
-                )}
-                {r.nearest_distance != null && (
-                  <>Jarak kemiripan ke contoh terdekat: {fmtDec4(r.nearest_distance)}</>
-                )}
+  const cartTotalCount = cartNames.reduce((acc, n) => acc + (cartQty[n] || 1), 0);
+
+  const renderSingleResults = (payload: PredictPayload, warnings: string[]) => {
+    const entries = Object.values(payload.results).filter((r) => r.status === "ready");
+    const unavailable = Object.values(payload.results).filter((r) => r.status !== "ready");
+    const outOfRange = payload.input_features.jumlah_item > 11 || warnings.length > 0;
+
+    return (
+      <ResultReveal>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* 1. Prominent out-of-range warning on main result surface */}
+          {outOfRange && (
+            <div className="alertBox alertWarning" role="alert">
+              <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong style={{ display: "block", marginBottom: 2 }}>
+                  Di luar rentang data pelatihan (1–11 produk)
+                </strong>
+                <span>
+                  Transaksi ini memiliki {fmtInt(payload.input_features.jumlah_item)} produk,
+                  sedangkan data historis The Bread Basket yang digunakan untuk melatih model berisi
+                  1–11 produk per transaksi. Hasil pengelompokan tetap dihitung oleh sistem, namun
+                  gunakan interpretasinya dengan pertimbangan tambahan.
+                </span>
               </div>
             </div>
+          )}
+
+          {/* 2. Analyzed input recap + algorithm comparison */}
+          <div className="glassCard">
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                marginBottom: 10,
+              }}
+            >
+              <span className="badge badgeSuccess">
+                <CheckCircle2 size={15} />
+                Transaksi berhasil dianalisis
+              </span>
+              <span className="tabular" style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)" }}>
+                Data dianalisis: <strong style={{ color: "var(--espresso-ink)" }}>{fmtInt(payload.input_features.jumlah_item)} produk</strong> pukul{" "}
+                <strong style={{ color: "var(--espresso-ink)" }}>{payload.input_features.jam_display}</strong>
+              </span>
+            </div>
+
+            {payload.comparison && (
+              <div className="insetBlock" style={{ marginTop: 10 }}>
+                <h3 style={{ fontSize: "0.95rem", marginBottom: 4 }}>
+                  Perbandingan Hasil Kedua Metode
+                </h3>
+                <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                  {payload.comparison.summary}
+                </p>
+              </div>
+            )}
           </div>
-        ))}
-      </div>
-    </ResultReveal>
-  );
+
+          {/* Unavailable fallback */}
+          {unavailable.map((item) => (
+            <div key={item.algorithm} className="alertBox alertError" role="alert">
+              <XCircle size={18} />
+              <span>
+                {algLabel(item.algorithm)}: {item.reason || "Model belum tersedia."}
+              </span>
+            </div>
+          ))}
+
+          {/* 3. Side-by-side (or single) algorithm result cards in exact narrative order */}
+          <div className={entries.length > 1 ? "gridTwo" : undefined} style={{ display: "grid", gap: 18 }}>
+            {entries.map((r) => {
+              const displayName = resolveDisplayLabel(r.algorithm, r.cluster_id, r.display_label, r.cluster_label);
+              const avgItems = r.profile_summary?.mean_jumlah_item ?? 0;
+              const avgJam = r.profile_summary?.mean_jam_display ?? "—";
+              const meaningText =
+                r.meaning ||
+                `Waktu pembelian dan jumlah produk pada transaksi ini menyerupai karakteristik kelompok ${displayName.toLowerCase()} dari data historis The Bread Basket.`;
+              const strategyText =
+                r.business_opportunity ||
+                r.profile_summary?.business_opportunity ||
+                "Pertimbangkan penawaran paket produk yang sesuai dengan jam pembelian kelompok ini.";
+
+              return (
+                <article key={r.algorithm} className="glassCard">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 10,
+                    }}
+                  >
+                    <span className="badge badgeNeutral">
+                      <span className="algDot" style={{ background: algColor(r.algorithm) }} />
+                      {algLabel(r.algorithm)}
+                    </span>
+                    <span style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)" }}>
+                      Transaksi berhasil dianalisis
+                    </span>
+                  </div>
+
+                  <h3>{displayName}</h3>
+                  <p style={{ marginTop: 6, fontSize: "0.9rem", color: "var(--prose-roast)" }}>
+                    Transaksi ini memiliki karakteristik yang menyerupai kelompok{" "}
+                    <strong>{displayName.toLowerCase()}</strong> berdasarkan analisis{" "}
+                    {algLabel(r.algorithm)}.
+                  </p>
+
+                  {/* Perbandingan transaksi */}
+                  <div style={{ marginTop: 16 }}>
+                    <h4 style={{ fontSize: "0.9rem", marginBottom: 8 }}>Perbandingan transaksi</h4>
+                    <div className="tablePlain">
+                      <table className="dataTable">
+                        <thead>
+                          <tr>
+                            <th>Karakteristik</th>
+                            <th>Transaksi Anda</th>
+                            <th>Rata-rata kelompok</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td>Jumlah produk</td>
+                            <td className="tabular">
+                              <strong>{fmtInt(payload.input_features.jumlah_item)} produk</strong>
+                            </td>
+                            <td className="tabular">{fmtDec2(avgItems)} produk</td>
+                          </tr>
+                          <tr>
+                            <td>Waktu pembelian</td>
+                            <td className="tabular">
+                              <strong>{payload.input_features.jam_display}</strong>
+                            </td>
+                            <td className="tabular">{avgJam}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Apa arti hasil ini? */}
+                  <div style={{ marginTop: 16 }}>
+                    <h4 style={{ fontSize: "0.92rem", marginBottom: 4 }}>Apa arti hasil ini?</h4>
+                    <p style={{ fontSize: "0.89rem", color: "var(--prose-roast)" }}>
+                      {meaningText}
+                    </p>
+                  </div>
+
+                  {/* Rekomendasi strategi */}
+                  <div className="insetBlock" style={{ marginTop: 14 }}>
+                    <h4 style={{ fontSize: "0.92rem", marginBottom: 4 }}>Rekomendasi strategi</h4>
+                    <p style={{ fontSize: "0.88rem", color: "var(--espresso-ink)" }}>
+                      {strategyText}
+                    </p>
+                    <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                      Saran strategi ini merupakan usulan berbasis riwayat transaksi, bukan jaminan
+                      kenaikan penjualan.
+                    </p>
+                  </div>
+
+                  {/* Detail teknis model */}
+                  <details
+                    style={{
+                      marginTop: 14,
+                      paddingTop: 12,
+                      borderTop: "1px solid var(--hairline-cocoa)",
+                    }}
+                  >
+                    <summary
+                      style={{
+                        cursor: "pointer",
+                        fontSize: "0.84rem",
+                        fontWeight: 600,
+                        color: "var(--muted-cocoa)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <ChevronDown size={15} />
+                      Detail teknis model
+                    </summary>
+                    <div
+                      style={{
+                        marginTop: 10,
+                        display: "grid",
+                        gap: 6,
+                        fontSize: "0.82rem",
+                        color: "var(--prose-roast)",
+                      }}
+                    >
+                      <div>
+                        <strong>Label model asli:</strong> {r.cluster_label} (ID kelompok:{" "}
+                        {r.cluster_id})
+                      </div>
+                      <div>
+                        <strong>Perhitungan Karakteristik Transaksi:</strong>{" "}
+                        {fmtInt(payload.input_features.jumlah_item)} produk • pukul{" "}
+                        {payload.input_features.jam_display} ({fmtDec2(payload.input_features.jam_transaksi)}{" "}
+                        jam desimal)
+                      </div>
+                      <div>
+                        <strong>Pendekatan pencocokan:</strong>{" "}
+                        {r.inference_strategy === "nearest_neighbor_reference"
+                          ? `Transaksi referensi paling mirip (indeks referensi #${r.nearest_reference_index ?? "—"})`
+                          : "Jarak ke titik pusat rata-rata kelompok (centroid)"}
+                      </div>
+                      <div>
+                        <strong>Detail Teknis Analisis (jarak kemiripan):</strong>{" "}
+                        <span className="tabular">
+                          {r.distance_to_centroid != null
+                            ? fmtDec4(r.distance_to_centroid)
+                            : r.nearest_distance != null
+                              ? fmtDec4(r.nearest_distance)
+                              : "—"}
+                        </span>
+                      </div>
+                    </div>
+                  </details>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      </ResultReveal>
+    );
+  };
 
   return (
     <PageEnter className="container">
       <div className="pageHeader">
-        <h1>Pola Belanja Pelanggan</h1>
+        <h1>Kenali Pola Transaksi Pelanggan</h1>
         <p className="pageLead">
-          Kenali kelompok kebiasaan belanja berdasarkan banyak item dan jam transaksi menggunakan
-          metode <strong>K-Means</strong> dan <strong>Agglomerative (AH)</strong>.
+          Pahami kebiasaan pembelian pelanggan berdasarkan jumlah produk yang dibeli dan waktu
+          transaksi. Gunakan informasi ini untuk membantu merencanakan promosi dan strategi
+          penjualan.
         </p>
       </div>
 
-      {/* Pilihan Metode */}
-      <div className="algSelectorRow" aria-label="Pilih metode pengelompokan">
-        {["kmeans", "agglomerative"].map((aid) => {
-          const active = selectedAlgs.includes(aid);
-          return (
-            <button
-              key={aid}
-              type="button"
-              className={`algOption ${active ? "algOptionActive" : ""}`}
-              aria-pressed={active}
-              onClick={() => toggleAlg(aid)}
-            >
-              <span className="algDot" style={{ background: algColor(aid) }} />
-              {algLabel(aid)}
-            </button>
-          );
-        })}
-      </div>
+      {/* Pemilihan Algoritma: Metode Analisis */}
+      <section className="glassCard" style={{ marginBottom: 20 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 14,
+          }}
+        >
+          <div style={{ maxWidth: "56ch" }}>
+            <h2 style={{ fontSize: "1.15rem", marginBottom: 4 }}>Metode Analisis</h2>
+            <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)" }}>
+              Pilih metode pengelompokan yang ingin digunakan. Kamu juga dapat membandingkan hasil
+              dari kedua metode.
+            </p>
+          </div>
+          <div className="algSelectorRow" style={{ marginBottom: 0 }} aria-label="Metode Analisis">
+            {["kmeans", "agglomerative"].map((aid) => {
+              const active = selectedAlgs.includes(aid);
+              return (
+                <button
+                  key={aid}
+                  type="button"
+                  className={`algOption ${active ? "algOptionActive" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => toggleAlg(aid)}
+                >
+                  <span className="algDot" style={{ background: algColor(aid) }} />
+                  {algLabel(aid)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
 
-      {/* Tab */}
-      <div className="tabRow" role="tablist">
+      {/* Submenu 3 tab */}
+      <div className="tabRow" role="tablist" aria-label="Submenu Pola Belanja">
         {(
           [
-            ["profiles", "Ringkasan Kelompok"],
-            ["manual", "Hitung Satu Struk"],
-            ["cart", "Simulasi Keranjang"],
-            ["batch", "Unggah Banyak Data"],
+            ["profiles", "Ringkasan Pola Belanja"],
+            ["single", "Analisis Transaksi"],
+            ["batch", "Analisis Banyak Transaksi"],
           ] as Array<[TabId, string]>
         ).map(([id, label]) => (
           <button
@@ -365,272 +693,516 @@ function ClusteringInner() {
         ))}
       </div>
 
-      {/* PROFILES */}
-      {tab === "profiles" && profiles && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-          {selectedAlgs.map((aid) => {
-            const alg = profiles.algorithms[aid];
-            if (!alg) return null;
-            return (
-              <section key={aid}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
-                  <span className="algDot" style={{ background: algColor(aid) }} />
-                  <h2>{alg.label}</h2>
-                  <span className="badge badgeNeutral">
-                    {alg.inference_strategy === "nearest_neighbor_reference"
-                      ? "Berbasis kemiripan transaksi"
-                      : "Berbasis rata-rata kelompok"}
-                  </span>
-                </div>
+      {/* TAB 1: RINGKASAN POLA BELANJA */}
+      {tab === "profiles" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 26 }}>
+          <div>
+            <h2>Bagaimana Kebiasaan Pelanggan Berbelanja?</h2>
+            <p className="pageLead" style={{ marginTop: 6 }}>
+              Berdasarkan riwayat transaksi The Bread Basket, ditemukan beberapa kelompok pembelian
+              dengan karakteristik yang berbeda. Kenali kapan pelanggan berbelanja dan berapa banyak
+              produk yang biasanya mereka beli.
+            </p>
+          </div>
 
-                <div className="gridWorkspace">
+          {profilesErr && (
+            <div className="alertBox alertError" role="alert">
+              <XCircle size={18} />
+              <span>{profilesErr}</span>
+            </div>
+          )}
+
+          {!profiles && !profilesErr && (
+            <div className="gridThree">
+              <div className="skeleton" style={{ height: 240 }} />
+              <div className="skeleton" style={{ height: 240 }} />
+              <div className="skeleton" style={{ height: 240 }} />
+            </div>
+          )}
+
+          {profiles &&
+            selectedAlgs.map((aid) => {
+              const alg = profiles.algorithms[aid];
+              if (!alg) return null;
+              const chartData = alg.profiles.map((p, idx) => {
+                const resolved = resolveDisplayLabel(aid, p.cluster_id, p.display_label, p.label);
+                return {
+                  name: formatShortLabel(resolved),
+                  fullName: resolved,
+                  transaksi: p.count,
+                  persentase: Number((p.share * 100).toFixed(1)),
+                  color: CLUSTER_COLORS[idx % CLUSTER_COLORS.length],
+                };
+              });
+
+              return (
+                <section key={aid} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="algDot" style={{ background: algColor(aid) }} />
+                    <h3>{alg.label}</h3>
+                    <span className="badge badgeNeutral">
+                      {alg.inference_strategy === "nearest_neighbor_reference"
+                        ? "Berdasarkan kemiripan transaksi historis"
+                        : "Berdasarkan rata-rata pusat kelompok"}
+                    </span>
+                  </div>
+
+                  {/* Sebaran Kelompok Pembelian (Bar Chart) */}
                   <div className="chartCard">
-                    <h3 style={{ marginBottom: 4 }}>Sebaran Transaksi per Kelompok</h3>
-                    <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginBottom: 8 }}>
-                      Porsi dari 9.465 transaksi The Bread Basket
+                    <h4 style={{ marginBottom: 4 }}>Sebaran Kelompok Pembelian</h4>
+                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
+                      Distribusi aktual dari 9.465 transaksi historis The Bread Basket.
                     </p>
-                    <div className="chartBox">
+                    <div className="chartBox" style={{ height: 230 }}>
                       <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={alg.profiles.map((p) => ({ name: p.label, value: p.count }))}
-                            dataKey="value"
-                            nameKey="name"
-                            innerRadius={52}
-                            outerRadius={84}
-                            paddingAngle={2}
-                          >
-                            {alg.profiles.map((p, idx) => (
-                              <Cell key={p.cluster_id} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                        <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: "#2B211D", fontSize: 12 }}
+                            axisLine={{ stroke: "rgba(92, 64, 51, 0.2)" }}
+                          />
+                          <YAxis
+                            tick={{ fill: "#2B211D", fontSize: 12 }}
+                            axisLine={{ stroke: "rgba(92, 64, 51, 0.2)" }}
+                            tickFormatter={(v) => fmtInt(Number(v))}
+                          />
+                          <Tooltip
+                            formatter={(val: number, _name, item) => [
+                              `${fmtInt(val)} transaksi (${String(item?.payload?.persentase ?? 0).replace(".", ",")}%)`,
+                              item?.payload?.fullName || "Kelompok",
+                            ]}
+                          />
+                          <Bar dataKey="transaksi" radius={[10, 10, 0, 0]} maxBarSize={76}>
+                            {chartData.map((entry, idx) => (
+                              <Cell key={idx} fill={entry.color} />
                             ))}
-                          </Pie>
-                          <Tooltip formatter={(v: number) => [fmtInt(v), "Transaksi"]} />
-                          <Legend formatter={(val) => <span style={{ color: "#2B211D" }}>{val}</span>} />
-                        </PieChart>
+                          </Bar>
+                        </BarChart>
                       </ResponsiveContainer>
                     </div>
                   </div>
 
-                  <div className="glassCard">
-                    <h3 style={{ marginBottom: 8 }}>Ciri Khas Setiap Kelompok</h3>
-                    <div className="dividerList">
-                      {alg.profiles.map((p, idx) => (
-                        <div key={p.cluster_id} className="dividerItem">
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--espresso-ink)" }}>
-                              <span
-                                className="algDot"
-                                style={{ background: PIE_COLORS[idx % PIE_COLORS.length] }}
-                              />
-                              {p.label}
-                            </span>
-                            <span className="badge badgeNeutral tabular">
-                              {fmtInt(p.count)} struk ({fmtPct1(p.share)})
-                            </span>
+                  {/* 3 Cluster Cards dengan copy dinamis per kelompok */}
+                  <div className="gridThree">
+                    {alg.profiles.map((p, idx) => {
+                      const title = resolveDisplayLabel(aid, p.cluster_id, p.display_label, p.label);
+                      return (
+                        <article key={p.cluster_id} className="glassCard">
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 8,
+                              marginBottom: 4,
+                            }}
+                          >
+                            <span
+                              className="algDot"
+                              style={{ background: CLUSTER_COLORS[idx % CLUSTER_COLORS.length] }}
+                            />
+                            <h4>{title}</h4>
                           </div>
-                          <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)", marginTop: 6 }}>
-                            {p.stats_summary}
+                          <p
+                            className="tabular"
+                            style={{
+                              fontSize: "0.86rem",
+                              color: "var(--muted-cocoa)",
+                              fontWeight: 600,
+                            }}
+                          >
+                            {fmtInt(p.count)} transaksi · {fmtPct1(p.share)} dari seluruh transaksi
                           </p>
+
+                          <div
+                            className="metricStrip"
+                            style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}
+                          >
+                            <div className="metricCell">
+                              <span className="metricCellLabel">Rata-rata produk</span>
+                              <span className="metricCellVal">{fmtDec2(p.mean_jumlah_item)}</span>
+                            </div>
+                            <div className="metricCell">
+                              <span className="metricCellLabel">Rata-rata waktu</span>
+                              <span className="metricCellVal">{p.mean_jam_display}</span>
+                            </div>
+                          </div>
+
+                          <div style={{ marginTop: 14 }}>
+                            <div
+                              style={{
+                                fontSize: "0.84rem",
+                                fontWeight: 700,
+                                color: "var(--espresso-ink)",
+                                marginBottom: 4,
+                              }}
+                            >
+                              Karakteristik pembelian
+                            </div>
+                            <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                              {p.characteristics || p.stats_summary}
+                            </p>
+                          </div>
+
+                          <div className="insetBlock" style={{ marginTop: 14 }}>
+                            <div
+                              style={{
+                                fontSize: "0.84rem",
+                                fontWeight: 700,
+                                color: "var(--espresso-ink)",
+                                marginBottom: 4,
+                              }}
+                            >
+                              Peluang bisnis
+                            </div>
+                            <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)" }}>
+                              {p.business_opportunity ||
+                                "Sesuaikan ketersediaan produk dan penawaran promosi pada periode jam kelompok ini."}
+                            </p>
+                          </div>
+
                           {p.sample_transactions && p.sample_transactions.length > 0 && (
-                            <p style={{ fontSize: "0.8rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
-                              Contoh struk:{" "}
+                            <p
+                              style={{
+                                fontSize: "0.82rem",
+                                color: "var(--muted-cocoa)",
+                                marginTop: 12,
+                              }}
+                            >
+                              Contoh transaksi historis:{" "}
                               {p.sample_transactions
-                                .map((s) => `#${s.transaction_id} (${s.jumlah_item} item, ${fmtDateTime24(s.date_time)})`)
-                                .join(" • ")}
+                                .slice(0, 2)
+                                .map(
+                                  (s) =>
+                                    `#${s.transaction_id} (${s.jumlah_item} produk, ${fmtDateTime24(
+                                      s.date_time
+                                    )})`
+                                )
+                                .join(" · ")}
                             </p>
                           )}
-                        </div>
-                      ))}
-                    </div>
+
+                          <p
+                            style={{
+                              fontSize: "0.82rem",
+                              color: "var(--muted-cocoa)",
+                              marginTop: 8,
+                            }}
+                          >
+                            Label model asli: {p.label}
+                          </p>
+                        </article>
+                      );
+                    })}
                   </div>
-                </div>
-              </section>
-            );
-          })}
+                </section>
+              );
+            })}
         </div>
       )}
 
-      {/* MANUAL */}
-      {tab === "manual" && (
-        <div className="gridWorkspace">
-          <form className="glassCard" onSubmit={runManual}>
-            <h2 style={{ marginBottom: 6 }}>Masukkan Info Struk</h2>
-            <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 18 }}>
-              Data latih umumnya berisi 1–11 item. Jika jumlah item lebih dari 11, sistem tetap
-              menghitung dengan catatan khusus.
+      {/* TAB 2: ANALISIS TRANSAKSI */}
+      {tab === "single" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div>
+            <h2>Kenali Karakteristik Satu Transaksi</h2>
+            <p className="pageLead" style={{ marginTop: 6 }}>
+              Ingin mengetahui pola pembelian dari satu transaksi? Masukkan informasi struk
+              penjualan atau susun keranjang belanja pelanggan. Sistem akan mencocokkannya dengan
+              pola transaksi yang telah dipelajari sebelumnya.
             </p>
-            <div style={{ display: "grid", gap: 14 }}>
-              <div>
-                <label className="fieldLabel" htmlFor="cl-item">
-                  Total produk dalam satu struk
-                </label>
-                <input
-                  id="cl-item"
-                  type="number"
-                  min={1}
-                  step={1}
-                  required
-                  className="inputControl"
-                  value={jumlahItem}
-                  onChange={(e) => setJumlahItem(e.target.value)}
-                />
+          </div>
+
+          <div className="gridWorkspace">
+            <div className="glassCard">
+              {/* Sub-mode switch: Input Manual vs Susun Keranjang */}
+              <div
+                className="tabRow"
+                role="tablist"
+                aria-label="Cara memasukkan transaksi"
+                style={{ marginBottom: 16 }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={singleMode === "manual"}
+                  className={`tabPill ${singleMode === "manual" ? "tabPillActive" : ""}`}
+                  onClick={() => switchSingleMode("manual")}
+                >
+                  Input Manual
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={singleMode === "cart"}
+                  className={`tabPill ${singleMode === "cart" ? "tabPillActive" : ""}`}
+                  onClick={() => switchSingleMode("cart")}
+                >
+                  Susun Keranjang
+                </button>
               </div>
-              <div>
-                <label className="fieldLabel" htmlFor="cl-jam">
-                  Jam pembelian (format 24 jam, WIB/00–23)
-                </label>
-                <Time24Select
-                  id="cl-jam"
-                  value={jam}
-                  onChange={setJam}
-                  ariaLabel="Jam pembelian 24 jam"
-                />
-              </div>
-              {manualErr && (
-                <div className="alertBox alertError" role="alert">
-                  <XCircle size={18} /> <span>{manualErr}</span>
+
+              {singleMode === "manual" ? (
+                <form onSubmit={runManual}>
+                  <h3 style={{ marginBottom: 4 }}>Informasi Transaksi</h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 16 }}>
+                    Masukkan informasi berdasarkan struk penjualan pelanggan.
+                  </p>
+
+                  <div style={{ display: "grid", gap: 14 }}>
+                    <div>
+                      <label className="fieldLabel" htmlFor="cl-item">
+                        Jumlah seluruh produk yang dibeli
+                      </label>
+                      <input
+                        id="cl-item"
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        className="inputControl"
+                        value={jumlahItem}
+                        onChange={(e) => setJumlahItem(e.target.value)}
+                      />
+                      <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                        Contoh: 2 roti dan 1 kopi berjumlah 3 produk.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="fieldLabel" htmlFor="cl-jam">
+                        Waktu pembelian
+                      </label>
+                      <Time24Select
+                        id="cl-jam"
+                        value={jam}
+                        onChange={setJam}
+                        ariaLabel="Waktu pembelian dalam format 24 jam"
+                      />
+                      <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                        Masukkan jam yang tercantum pada struk dalam format 24 jam.
+                      </p>
+                    </div>
+
+                    {singleErr && (
+                      <div className="alertBox alertError" role="alert">
+                        <XCircle size={18} /> <span>{singleErr}</span>
+                      </div>
+                    )}
+
+                    <button type="submit" className="btnPrimary" disabled={singleBusy}>
+                      {singleBusy ? "Sedang menganalisis…" : "Analisis Transaksi"}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div>
+                  <h3 style={{ marginBottom: 4 }}>Isi Keranjang Belanja</h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
+                    Pilih produk yang dibeli pelanggan beserta jumlahnya. Sistem akan menghitung
+                    total produk secara otomatis.
+                  </p>
+
+                  <div style={{ marginBottom: 14 }}>
+                    <ProductPicker
+                      purpose="clustering"
+                      placeholder="Cari nama produk..."
+                      selected={cartNames}
+                      onChange={(next) => {
+                        setCartNames(next);
+                        setCartQty((prev) => {
+                          const out: Record<string, number> = {};
+                          next.forEach((n) => {
+                            out[n] = prev[n] || 1;
+                          });
+                          return out;
+                        });
+                      }}
+                    />
+                  </div>
+
+                  {cartNames.length > 0 && (
+                    <div className="dividerList" style={{ marginBottom: 14 }}>
+                      {cartNames.map((name) => {
+                        const q = cartQty[name] || 1;
+                        return (
+                          <div
+                            key={name}
+                            className="dividerItem"
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              paddingBlock: 8,
+                            }}
+                          >
+                            <span style={{ fontWeight: 600, color: "var(--espresso-ink)" }}>
+                              {name}
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btnGhost"
+                                aria-label={`Kurangi ${name}`}
+                                onClick={() =>
+                                  setCartQty((prev) => ({
+                                    ...prev,
+                                    [name]: Math.max(1, (prev[name] || 1) - 1),
+                                  }))
+                                }
+                              >
+                                <Minus size={15} />
+                              </button>
+                              <span
+                                className="tabular"
+                                style={{ minWidth: 26, textAlign: "center", fontWeight: 700 }}
+                              >
+                                {q}
+                              </span>
+                              <button
+                                type="button"
+                                className="btnGhost"
+                                aria-label={`Tambah ${name}`}
+                                onClick={() =>
+                                  setCartQty((prev) => ({
+                                    ...prev,
+                                    [name]: (prev[name] || 1) + 1,
+                                  }))
+                                }
+                              >
+                                <Plus size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div
+                    className="insetBlock"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      marginBottom: 14,
+                    }}
+                  >
+                    <span style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                      Total produk dalam keranjang
+                    </span>
+                    <strong className="tabular" style={{ color: "var(--espresso-ink)" }}>
+                      {fmtInt(cartTotalCount)} produk
+                    </strong>
+                  </div>
+
+                  <div style={{ marginBottom: 14 }}>
+                    <label className="fieldLabel" htmlFor="cart-jam">
+                      Kapan transaksi ini terjadi?
+                    </label>
+                    <Time24Select
+                      id="cart-jam"
+                      value={cartJam}
+                      onChange={setCartJam}
+                      ariaLabel="Waktu pembelian keranjang dalam format 24 jam"
+                    />
+                  </div>
+
+                  {singleErr && (
+                    <div className="alertBox alertError" role="alert" style={{ marginBottom: 12 }}>
+                      <XCircle size={18} /> <span>{singleErr}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btnPrimary"
+                    onClick={runCart}
+                    disabled={singleBusy}
+                    style={{ width: "100%" }}
+                  >
+                    {singleBusy ? "Sedang menganalisis…" : "Analisis Transaksi"}
+                  </button>
+
+                  <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 12 }}>
+                    Analisis pengelompokan didasarkan pada jumlah produk dan waktu pembelian. Jenis
+                    produk digunakan untuk membantu menyusun keranjang, bukan sebagai penentu
+                    langsung kelompok transaksi.
+                  </p>
                 </div>
               )}
-              <button type="submit" className="btnPrimary" disabled={manualBusy}>
-                {manualBusy ? "Sedang menghitung…" : "Analisis transaksi"}
-              </button>
             </div>
-          </form>
 
-          <div>
-            {manualRes ? (
-              renderResultCards(manualRes, manualWarn)
-            ) : (
-              <div className="glassCard" style={{ color: "var(--muted-cocoa)" }}>
-                Isi jumlah produk dan jam pembelian lalu tekan <strong>Analisis transaksi</strong> untuk
-                melihat kelompok belanja.
-              </div>
-            )}
+            <div>
+              {singleRes ? (
+                renderSingleResults(singleRes, singleWarn)
+              ) : (
+                <div className="glassCard">
+                  <h3 style={{ marginBottom: 6 }}>Hasil Analisis Transaksi</h3>
+                  <p style={{ fontSize: "0.9rem", color: "var(--muted-cocoa)" }}>
+                    Masukkan data struk atau susun keranjang belanja di sebelah kiri, lalu klik{" "}
+                    <strong>Analisis Transaksi</strong> untuk melihat kelompok pembelian,
+                    perbandingan transaksi, arti hasil, dan rekomendasi strateginya.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* CART */}
-      {tab === "cart" && (
-        <div className="gridWorkspace">
-          <div className="glassCard">
-            <h2 style={{ marginBottom: 6 }}>Susun Keranjang Pelanggan</h2>
-            <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
-              Pilih roti/minuman beserta jumlahnya, lalu tentukan jam transaksi.
-            </p>
-            <div style={{ marginBottom: 14 }}>
-              <ProductPicker
-                purpose="clustering"
-                selected={cartNames}
-                onChange={(next) => {
-                  setCartNames(next);
-                  setCartQty((prev) => {
-                    const out: Record<string, number> = {};
-                    next.forEach((n) => {
-                      out[n] = prev[n] || 1;
-                    });
-                    return out;
-                  });
-                }}
-              />
-            </div>
-
-            {cartNames.length > 0 && (
-              <div className="dividerList" style={{ marginBottom: 14 }}>
-                {cartNames.map((name) => {
-                  const q = cartQty[name] || 1;
-                  return (
-                    <div
-                      key={name}
-                      className="dividerItem"
-                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBlock: 8 }}
-                    >
-                      <span style={{ fontWeight: 600, color: "var(--espresso-ink)" }}>{name}</span>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btnGhost"
-                          aria-label={`Kurangi ${name}`}
-                          onClick={() =>
-                            setCartQty((prev) => ({ ...prev, [name]: Math.max(1, (prev[name] || 1) - 1) }))
-                          }
-                        >
-                          <Minus size={15} />
-                        </button>
-                        <span className="tabular" style={{ minWidth: 24, textAlign: "center", fontWeight: 700 }}>
-                          {q}
-                        </span>
-                        <button
-                          type="button"
-                          className="btnGhost"
-                          aria-label={`Tambah ${name}`}
-                          onClick={() =>
-                            setCartQty((prev) => ({ ...prev, [name]: (prev[name] || 1) + 1 }))
-                          }
-                        >
-                          <Plus size={15} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div style={{ marginBottom: 14 }}>
-              <label className="fieldLabel" htmlFor="cart-jam">
-                Jam pembelian (format 24 jam, 00–23)
-              </label>
-              <Time24Select
-                id="cart-jam"
-                value={cartJam}
-                onChange={setCartJam}
-                ariaLabel="Jam pembelian keranjang 24 jam"
-              />
-            </div>
-
-            {cartErr && (
-              <div className="alertBox alertError" role="alert" style={{ marginBottom: 12 }}>
-                {cartErr}
-              </div>
-            )}
-            <button type="button" className="btnPrimary" onClick={runCart} disabled={cartBusy}>
-              {cartBusy
-                ? "Sedang menghitung…"
-                : `Cek pola keranjang (${cartNames.reduce((acc, n) => acc + (cartQty[n] || 1), 0)} item)`}
-            </button>
-          </div>
-
-          <div>
-            {cartRes ? (
-              renderResultCards(cartRes, cartWarn)
-            ) : (
-              <div className="glassCard" style={{ color: "var(--muted-cocoa)" }}>
-                Pilih menu dan jumlahnya di sebelah kiri untuk mengetahui pola belanja pelanggan.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* BATCH */}
+      {/* TAB 3: ANALISIS BANYAK TRANSAKSI */}
       {tab === "batch" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div className="glassCard">
-            <h2 style={{ marginBottom: 6 }}>Unggah Catatan Penjualan (Excel / CSV)</h2>
-            <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
-              Isi file dengan kolom: <strong>transaction_id</strong>, <strong>product</strong>,{" "}
-              <strong>quantity</strong>, dan <strong>date_time</strong> (satu baris untuk satu
-              produk; nomor struk yang sama otomatis digabung). Maksimal 10 MB / 20.000 baris.
+          <div>
+            <h2>Analisis Catatan Penjualan Anda</h2>
+            <p className="pageLead" style={{ marginTop: 6 }}>
+              Unggah catatan penjualan untuk mengetahui pola pembelian dari sejumlah transaksi
+              sekaligus. Sistem akan mengelompokkan setiap transaksi berdasarkan jumlah produk dan
+              waktu pembelian.
             </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+          </div>
+
+          <div className="glassCard">
+            <h3 style={{ marginBottom: 8 }}>Pilih File Penjualan Anda</h3>
+            <div
+              className="insetBlock"
+              style={{ marginBottom: 16, fontSize: "0.86rem", color: "var(--prose-roast)" }}
+            >
+              <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginBottom: 4 }}>
+                Ketentuan file &amp; acuan model
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
+                <li>
+                  Format kolom wajib: <code>transaction_id</code>, <code>product</code>,{" "}
+                  <code>quantity</code>, dan <code>date_time</code> (satu baris per produk; nomor
+                  struk yang sama otomatis digabungkan menjadi satu transaksi).
+                </li>
+                <li>Batas ukuran file: maksimal 10 MB atau 20.000 baris data.</li>
+                <li>
+                  Acuan model: sistem menggunakan model yang dilatih dari 9.465 transaksi historis{" "}
+                  <strong>The Bread Basket</strong> dengan rentang pelatihan 1–11 produk per
+                  transaksi.
+                </li>
+              </ul>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
               <a className="btnDownload" href="/api/v1/templates?task=clustering&format=csv">
-                <Download size={16} /> Unduh Contoh CSV
+                <Download size={16} /> Unduh Format Catatan Penjualan (CSV)
               </a>
               <a className="btnSecondary" href="/api/v1/templates?task=clustering&format=xlsx">
-                <Download size={16} /> Unduh Contoh Excel
+                <Download size={16} /> Unduh Format Catatan Penjualan (Excel)
               </a>
             </div>
+
             <label
               style={{
                 display: "flex",
@@ -646,9 +1218,11 @@ function ClusteringInner() {
               }}
             >
               <Upload size={22} color="var(--berry-deep)" />
-              <strong>{file ? file.name : "Pilih file CSV atau Excel (.xlsx)"}</strong>
-              <span style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)" }}>
-                Data akan diperiksa terlebih dahulu sebelum diproses
+              <strong style={{ color: "var(--espresso-ink)" }}>
+                {file ? file.name : "Pilih file penjualan Anda"}
+              </strong>
+              <span style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                Gunakan file CSV atau Excel sesuai format yang tersedia.
               </span>
               <input
                 type="file"
@@ -670,24 +1244,69 @@ function ClusteringInner() {
 
           {preview && (
             <div className="glassCard">
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                  marginBottom: 14,
+                }}
+              >
                 <div>
-                  <h3>Hasil Pemeriksaan File</h3>
-                  <p style={{ fontSize: "0.85rem", color: "var(--muted-cocoa)" }}>
-                    {preview.summary.total_rows} baris → {preview.summary.total_transactions} struk
-                    belanja • {preview.summary.error_count} kesalahan • {preview.summary.warning_count}{" "}
-                    catatan
+                  <h3>Periksa Data Sebelum Dianalisis</h3>
+                  <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)", marginTop: 4 }}>
+                    {fmtInt(preview.summary.total_rows)} baris data dikelompokkan menjadi{" "}
+                    {fmtInt(
+                      preview.summary.total_uploaded_transactions ??
+                        preview.summary.total_transactions
+                    )}{" "}
+                    transaksi.
                   </p>
                 </div>
                 <span className={preview.ready ? "badge badgeSuccess" : "badge badgeError"}>
                   {preview.ready ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                  {preview.ready ? "Siap diproses" : "Perbaiki kesalahan dulu"}
+                  {preview.ready ? "Siap dianalisis" : "Perlu diperbaiki"}
                 </span>
+              </div>
+
+              {/* Counts distinguishing uploaded, valid, failed, out of range */}
+              <div className="gridKpi" style={{ marginBottom: 16 }}>
+                <div className="insetBlock">
+                  <span className="metricCellLabel">Total transaksi diunggah</span>
+                  <span className="metricCellVal">
+                    {fmtInt(
+                      preview.summary.total_uploaded_transactions ??
+                        preview.summary.total_transactions
+                    )}
+                  </span>
+                </div>
+                <div className="insetBlock">
+                  <span className="metricCellLabel">Siap dianalisis</span>
+                  <span className="metricCellVal">
+                    {fmtInt(
+                      preview.summary.valid_transactions ??
+                        (preview.ready ? preview.summary.total_transactions : 0)
+                    )}
+                  </span>
+                </div>
+                <div className="insetBlock">
+                  <span className="metricCellLabel">Gagal / bermasalah</span>
+                  <span className="metricCellVal">
+                    {fmtInt(preview.summary.failed_transactions ?? preview.summary.error_count)}
+                  </span>
+                </div>
+                <div className="insetBlock">
+                  <span className="metricCellLabel">Di luar rentang pelatihan (&gt;11 produk)</span>
+                  <span className="metricCellVal">
+                    {fmtInt(preview.summary.out_of_range_count ?? 0)}
+                  </span>
+                </div>
               </div>
 
               {preview.errors.length > 0 && (
                 <div className="alertBox alertError" style={{ flexDirection: "column", marginBottom: 12 }}>
-                  <strong>Ada bagian yang perlu diperbaiki:</strong>
+                  <strong>Kesalahan format yang harus diperbaiki sebelum analisis:</strong>
                   <ul style={{ margin: 0, paddingLeft: 18 }}>
                     {preview.errors.slice(0, 10).map((e, i) => (
                       <li key={i}>
@@ -698,38 +1317,44 @@ function ClusteringInner() {
                 </div>
               )}
 
-              {preview.warnings.length > 0 && (
+              {(preview.summary.out_of_range_count ?? 0) > 0 && (
                 <div className="alertBox alertWarning" style={{ flexDirection: "column", marginBottom: 12 }}>
-                  <strong>Catatan:</strong>
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {preview.warnings.slice(0, 6).map((w, i) => (
-                      <li key={i}>{w.message}</li>
-                    ))}
-                  </ul>
+                  <strong>
+                    Peringatan: {fmtInt(preview.summary.out_of_range_count ?? 0)} transaksi berada di
+                    luar rentang data pelatihan (1–11 produk)
+                  </strong>
+                  <span>
+                    Transaksi dengan lebih dari 11 produk tetap akan dianalisis dan ditandai agar
+                    dapat ditinjau secara terpisah.
+                  </span>
                 </div>
               )}
 
-              <div className="tablePlain" style={{ marginBottom: 14 }}>
+              <div className="tablePlain" style={{ marginBottom: 16 }}>
                 <table className="dataTable">
                   <thead>
                     <tr>
                       <th>No. Struk</th>
-                      <th className="numCell">Total Item</th>
-                      <th>Jam</th>
-                      <th>Contoh Menu</th>
-                      <th>Keterangan</th>
+                      <th className="numCell">Produk</th>
+                      <th>Waktu</th>
+                      <th>Ringkasan Produk</th>
+                      <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {preview.sample_transactions.map((t) => (
                       <tr key={t.transaction_id}>
-                        <td className="tabular"><strong>{t.transaction_id}</strong></td>
-                        <td className="numCell">{t.jumlah_item}</td>
+                        <td className="tabular">
+                          <strong>{t.transaction_id}</strong>
+                        </td>
+                        <td className="numCell">{fmtInt(t.jumlah_item)}</td>
                         <td className="tabular">{t.jam_display}</td>
                         <td>{t.products_preview}</td>
                         <td>
                           {t.out_of_range ? (
-                            <span className="badge badgeWarning">&gt;11 item (di atas rata-rata latih)</span>
+                            <span className="badge badgeWarning">
+                              Di luar rentang data pelatihan
+                            </span>
                           ) : (
                             <span className="badge badgeSuccess">Siap</span>
                           )}
@@ -746,90 +1371,339 @@ function ClusteringInner() {
                 disabled={!preview.ready || batchBusy}
                 onClick={handleRunBatch}
               >
-                {batchBusy ? "Sedang memproses…" : "Proses semua transaksi"}
+                {batchBusy ? "Sedang menganalisis…" : "Analisis Seluruh Transaksi"}
               </button>
             </div>
           )}
 
           {batchRes && (
-            <ResultReveal className="glassCard">
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-                <h3>Hasil ({fmtInt(batchRes.total_transactions)} struk belanja)</h3>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btnDownload"
-                    onClick={() =>
-                      void downloadExport(
-                        "clustering",
-                        "csv",
-                        batchRes.results.map((r) => ({
-                          transaction_id: r.transaction_id,
-                          jumlah_item: r.jumlah_item,
-                          jam: r.jam_display,
-                          kmeans_cluster: r.predictions.kmeans?.cluster_label || "",
-                          ah_cluster: r.predictions.agglomerative?.cluster_label || "",
-                          out_of_range: r.out_of_range ? "ya" : "tidak",
-                        })),
-                        ["transaction_id", "jumlah_item", "jam", "kmeans_cluster", "ah_cluster", "out_of_range"]
-                      )
-                    }
+            <ResultReveal>
+              <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                {/* Prominent warning if any transaction in batch is out of training range */}
+                {(batchRes.summary?.out_of_range_count ?? 0) > 0 && (
+                  <div className="alertBox alertWarning" role="alert">
+                    <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ display: "block", marginBottom: 2 }}>
+                        Di luar rentang data pelatihan
+                      </strong>
+                      <span>
+                        Sebanyak {fmtInt(batchRes.summary?.out_of_range_count ?? 0)} transaksi dalam
+                        file memiliki lebih dari 11 produk (rentang pelatihan The Bread Basket
+                        adalah 1–11 produk). Transaksi tersebut tetap dikelompokkan dan diberi tanda
+                        khusus pada tabel rincian.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Main batch summary card */}
+                <div className="glassCard">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 12,
+                      marginBottom: 16,
+                    }}
                   >
-                    <Download size={16} /> Unduh CSV
-                  </button>
-                  <button
-                    type="button"
-                    className="btnSecondary"
-                    onClick={() =>
-                      void downloadExport(
-                        "clustering",
-                        "xlsx",
-                        batchRes.results.map((r) => ({
-                          transaction_id: r.transaction_id,
-                          jumlah_item: r.jumlah_item,
-                          jam: r.jam_display,
-                          kmeans_cluster: r.predictions.kmeans?.cluster_label || "",
-                          ah_cluster: r.predictions.agglomerative?.cluster_label || "",
-                          out_of_range: r.out_of_range ? "ya" : "tidak",
-                        })),
-                        ["transaction_id", "jumlah_item", "jam", "kmeans_cluster", "ah_cluster", "out_of_range"]
-                      )
-                    }
+                    <div>
+                      <h3>Ringkasan Pola Penjualan Anda</h3>
+                      <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)", marginTop: 4 }}>
+                        Hasil pengelompokan aktual berdasarkan catatan penjualan yang Anda unggah.
+                      </p>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btnDownload"
+                        onClick={() =>
+                          void downloadExport(
+                            "clustering",
+                            "csv",
+                            batchRes.results.map((r) => ({
+                              transaction_id: r.transaction_id,
+                              jumlah_item: r.jumlah_item,
+                              waktu: r.jam_display,
+                              kmeans_kelompok:
+                                r.predictions.kmeans?.display_label ||
+                                r.predictions.kmeans?.cluster_label ||
+                                "",
+                              ah_kelompok:
+                                r.predictions.agglomerative?.display_label ||
+                                r.predictions.agglomerative?.cluster_label ||
+                                "",
+                              di_luar_rentang_pelatihan: r.out_of_range ? "ya" : "tidak",
+                            })),
+                            [
+                              "transaction_id",
+                              "jumlah_item",
+                              "waktu",
+                              "kmeans_kelompok",
+                              "ah_kelompok",
+                              "di_luar_rentang_pelatihan",
+                            ]
+                          )
+                        }
+                      >
+                        <Download size={16} /> Unduh Hasil Analisis (CSV)
+                      </button>
+                      <button
+                        type="button"
+                        className="btnSecondary"
+                        onClick={() =>
+                          void downloadExport(
+                            "clustering",
+                            "xlsx",
+                            batchRes.results.map((r) => ({
+                              transaction_id: r.transaction_id,
+                              jumlah_item: r.jumlah_item,
+                              waktu: r.jam_display,
+                              kmeans_kelompok:
+                                r.predictions.kmeans?.display_label ||
+                                r.predictions.kmeans?.cluster_label ||
+                                "",
+                              ah_kelompok:
+                                r.predictions.agglomerative?.display_label ||
+                                r.predictions.agglomerative?.cluster_label ||
+                                "",
+                              di_luar_rentang_pelatihan: r.out_of_range ? "ya" : "tidak",
+                            })),
+                            [
+                              "transaction_id",
+                              "jumlah_item",
+                              "waktu",
+                              "kmeans_kelompok",
+                              "ah_kelompok",
+                              "di_luar_rentang_pelatihan",
+                            ]
+                          )
+                        }
+                      >
+                        <Download size={16} /> Unduh Hasil Analisis (Excel)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Required explicit batch counters */}
+                  <div className="gridKpi">
+                    <div className="insetBlock">
+                      <span className="metricCellLabel">Total transaksi diunggah</span>
+                      <span className="metricCellVal">
+                        {fmtInt(
+                          batchRes.summary?.total_uploaded_transactions ??
+                            batchRes.total_transactions
+                        )}
+                      </span>
+                    </div>
+                    <div className="insetBlock">
+                      <span className="metricCellLabel">Berhasil dianalisis</span>
+                      <span className="metricCellVal">
+                        {fmtInt(batchRes.summary?.succeeded ?? batchRes.total_transactions)}
+                      </span>
+                    </div>
+                    <div className="insetBlock">
+                      <span className="metricCellLabel">Gagal dianalisis</span>
+                      <span className="metricCellVal">
+                        {fmtInt(batchRes.summary?.failed ?? 0)}
+                      </span>
+                    </div>
+                    <div className="insetBlock">
+                      <span className="metricCellLabel">Di luar rentang pelatihan</span>
+                      <span className="metricCellVal">
+                        {fmtInt(batchRes.summary?.out_of_range_count ?? 0)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Per-algorithm actual batch charts, findings & opportunities */}
+                <div
+                  className={batchRes.algorithms.length > 1 ? "gridTwo" : undefined}
+                  style={{ display: "grid", gap: 20 }}
+                >
+                  {batchRes.algorithms.map((aid) => {
+                    const algoStats = batchRes.by_algorithm?.[aid];
+                    const dist = algoStats?.distribution ?? [];
+                    const chartRows = dist.map((item, idx) => ({
+                      name: formatShortLabel(item.display_label),
+                      fullName: item.display_label,
+                      jumlah: item.count,
+                      persentase: item.percentage,
+                      color: CLUSTER_COLORS[idx % CLUSTER_COLORS.length],
+                    }));
+
+                    return (
+                      <section key={aid} className="glassCard">
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                            marginBottom: 12,
+                          }}
+                        >
+                          <span className="badge badgeNeutral">
+                            <span className="algDot" style={{ background: algColor(aid) }} />
+                            {algLabel(aid)}
+                          </span>
+                          <span className="tabular" style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                            {fmtInt(algoStats?.cluster_count ?? dist.length)} kelompok terdeteksi
+                          </span>
+                        </div>
+
+                        <h4 style={{ marginBottom: 6 }}>Sebaran Kelompok Pembelian</h4>
+                        <div className="chartBox" style={{ height: 220, marginBottom: 14 }}>
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart
+                              data={chartRows}
+                              margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
+                            >
+                              <CartesianGrid
+                                strokeDasharray="3 3"
+                                stroke="rgba(92, 64, 51, 0.12)"
+                              />
+                              <XAxis
+                                dataKey="name"
+                                tick={{ fill: "#2B211D", fontSize: 12 }}
+                                axisLine={{ stroke: "rgba(92, 64, 51, 0.2)" }}
+                              />
+                              <YAxis
+                                tick={{ fill: "#2B211D", fontSize: 12 }}
+                                axisLine={{ stroke: "rgba(92, 64, 51, 0.2)" }}
+                                allowDecimals={false}
+                              />
+                              <Tooltip
+                                formatter={(val: number, _name, item) => [
+                                  `${fmtInt(val)} transaksi (${String(item?.payload?.persentase ?? 0).replace(".", ",")}%)`,
+                                  item?.payload?.fullName || "Kelompok",
+                                ]}
+                              />
+                              <Bar dataKey="jumlah" radius={[10, 10, 0, 0]} maxBarSize={72}>
+                                {chartRows.map((entry, idx) => (
+                                  <Cell key={idx} fill={entry.color} />
+                                ))}
+                              </Bar>
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+
+                        {algoStats && (
+                          <div style={{ display: "grid", gap: 12 }}>
+                            <div className="insetBlock">
+                              <h4 style={{ fontSize: "0.9rem", marginBottom: 4 }}>Temuan Utama</h4>
+                              <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                                {algoStats.top_finding}
+                              </p>
+                            </div>
+                            <div className="insetBlock">
+                              <h4 style={{ fontSize: "0.9rem", marginBottom: 4 }}>
+                                Peluang yang dapat dipertimbangkan
+                              </h4>
+                              <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                                {algoStats.opportunity}
+                              </p>
+                              <p
+                                style={{
+                                  fontSize: "0.82rem",
+                                  color: "var(--muted-cocoa)",
+                                  marginTop: 6,
+                                }}
+                              >
+                                Saran strategi disusun dari karakteristik kelompok dominan pada
+                                batch ini, bukan jaminan kenaikan penjualan.
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+
+                {/* Transaction breakdown table */}
+                <div className="glassCard">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 10,
+                      marginBottom: 12,
+                    }}
                   >
-                    <Download size={16} /> Unduh Excel
-                  </button>
+                    <div>
+                      <h3>Rincian transaksi</h3>
+                      <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                        Menampilkan {fmtInt(Math.min(visibleBatchRows, batchRes.results.length))}{" "}
+                        dari {fmtInt(batchRes.results.length)} transaksi. File unduhan berisi seluruh
+                        baris.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="tablePlain">
+                    <table className="dataTable">
+                      <thead>
+                        <tr>
+                          <th>No. Struk</th>
+                          <th className="numCell">Produk</th>
+                          <th>Waktu</th>
+                          {batchRes.algorithms.map((aid) => (
+                            <th key={aid}>Kelompok ({algLabel(aid)})</th>
+                          ))}
+                          <th>Catatan</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {batchRes.results.slice(0, visibleBatchRows).map((r) => (
+                          <tr key={r.transaction_id}>
+                            <td className="tabular">
+                              <strong>{r.transaction_id}</strong>
+                            </td>
+                            <td className="numCell">{fmtInt(r.jumlah_item)}</td>
+                            <td className="tabular">{r.jam_display}</td>
+                            {batchRes.algorithms.map((aid) => {
+                              const pred = r.predictions[aid];
+                              return (
+                                <td key={aid}>
+                                  {pred?.display_label || pred?.cluster_label || "—"}
+                                </td>
+                              );
+                            })}
+                            <td>
+                              {r.out_of_range ? (
+                                <span className="badge badgeWarning">
+                                  Di luar rentang data pelatihan
+                                </span>
+                              ) : (
+                                <span className="badge badgeNeutral">Sesuai rentang</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {batchRes.results.length > visibleBatchRows && (
+                    <div style={{ marginTop: 14, display: "flex", justifyContent: "center" }}>
+                      <button
+                        type="button"
+                        className="btnSecondary"
+                        onClick={() => setVisibleBatchRows((v) => v + BATCH_PREVIEW_CAP)}
+                      >
+                        Tampilkan lebih banyak ({fmtInt(batchRes.results.length - visibleBatchRows)}{" "}
+                        tersisa)
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
-
-              <div className="tablePlain">
-                <table className="dataTable">
-                  <thead>
-                    <tr>
-                      <th>No. Struk</th>
-                      <th className="numCell">Item</th>
-                      <th>Jam</th>
-                      {batchRes.algorithms.map((aid) => (
-                        <th key={aid}>{algLabel(aid)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {batchRes.results.map((r) => (
-                      <tr key={r.transaction_id}>
-                        <td className="tabular"><strong>{r.transaction_id}</strong></td>
-                        <td className="numCell">{r.jumlah_item}</td>
-                        <td className="tabular">{r.jam_display}</td>
-                        {batchRes.algorithms.map((aid) => (
-                          <td key={aid}>{r.predictions[aid]?.cluster_label || "—"}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p style={{ fontSize: "0.8rem", color: "var(--muted-cocoa)", marginTop: 10 }}>
-                Nomor struk tetap terjaga utuh dan file unduhan aman dibuka di Excel.
-              </p>
             </ResultReveal>
           )}
         </div>
