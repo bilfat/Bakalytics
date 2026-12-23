@@ -378,7 +378,7 @@ function AssociationInner() {
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           <div className="glassCard">
             <h2 style={{ marginBottom: 12 }}>Saring Daftar Pasangan Produk</h2>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 14, alignItems: "end" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: 10, marginBottom: 14, alignItems: "end" }}>
               <div>
                 <label className="fieldLabel">Cara pencocokan</label>
                 <select className="inputControl" value={matchMode} onChange={(e) => setMatchMode(e.target.value as "subset" | "exact")}>

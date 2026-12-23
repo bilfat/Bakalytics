@@ -25,6 +25,7 @@ import {
 import { CountUp, PageEnter } from "@/components/MotionPrimitives";
 import { apiGet } from "@/lib/api";
 import { fmtDateId, fmtDec2, fmtInt, fmtPct1 } from "@/lib/format";
+import styles from "./page.module.css";
 
 interface DashboardData {
   source: { name: string; period_start: string; period_end: string };
@@ -97,15 +98,8 @@ export default function DashboardPage() {
 
       {/* Filter periode */}
       <div className="glassCard" style={{ marginBottom: 20 }}>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-            gap: 14,
-            alignItems: "end",
-          }}
-        >
-          <div>
+        <div className={styles.filterGrid}>
+          <div className={styles.filterField}>
             <label className="fieldLabel" htmlFor="dash-from">
               Dari tanggal
             </label>
@@ -117,7 +111,7 @@ export default function DashboardPage() {
               onChange={(e) => setDateFrom(e.target.value)}
             />
           </div>
-          <div>
+          <div className={styles.filterField}>
             <label className="fieldLabel" htmlFor="dash-to">
               Sampai tanggal
             </label>
@@ -129,7 +123,7 @@ export default function DashboardPage() {
               onChange={(e) => setDateTo(e.target.value)}
             />
           </div>
-          <div>
+          <div className={`${styles.filterField} ${styles.filterSpanFull}`}>
             <label className="fieldLabel" htmlFor="dash-day">
               Jenis hari
             </label>
@@ -144,7 +138,7 @@ export default function DashboardPage() {
               <option value="weekend">Akhir pekan</option>
             </select>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <div className={styles.filterActions}>
             <button
               type="button"
               className="btnPrimary"

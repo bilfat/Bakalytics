@@ -226,7 +226,7 @@ function DatasetInner() {
         </div>
         <select
           className="inputControl"
-          style={{ width: "auto", minWidth: 175 }}
+          style={{ flex: "1 1 170px", minWidth: 0 }}
           value={sort}
           onChange={(e) => {
             setSort(e.target.value);
