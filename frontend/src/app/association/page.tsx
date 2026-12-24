@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Download,
   Info,
   Search,
@@ -44,7 +45,7 @@ import {
   fmtPct2,
 } from "@/lib/format";
 
-type TabId = "single" | "patterns" | "batch" | "bundles";
+type TabId = "summary" | "cart" | "batch";
 type LiftRelationFilter = "all" | "positive" | "neutral" | "negative";
 
 interface RuleMethodMetrics {
@@ -89,7 +90,7 @@ interface RulesQueryPayload {
   page: number;
   page_size: number;
   grouped_total_pages: number;
-  summary: {
+  summary?: {
     unique_patterns: number;
     positive_count: number;
     neutral_count: number;
@@ -292,6 +293,14 @@ const RELATION_CHART_COLORS: Record<string, string> = {
 };
 
 const DONUT_COLORS = ["#159A8C", "#D9C3B8"];
+const INITIAL_BUNDLE_CARDS = 4;
+const INITIAL_RULE_ROWS = 6;
+
+function resolveTab(raw: string | null): TabId {
+  if (raw === "cart" || raw === "single") return "cart";
+  if (raw === "batch") return "batch";
+  return "summary";
+}
 
 function relationUiLabel(rel: string): string {
   if (rel === "positive") return "Lebih Sering dari Biasanya";
@@ -300,53 +309,74 @@ function relationUiLabel(rel: string): string {
   return rel;
 }
 
-function resolveTab(raw: string | null): TabId {
-  if (raw === "patterns" || raw === "batch" || raw === "bundles") return raw;
-  return "single";
-}
-
 function methodDescription(modeKey: "eclat" | "fpgrowth" | "both"): string {
   if (modeKey === "eclat") {
-    return "ECLAT mencari produk yang sering dibeli bersama memakai daftar transaksi (9.464 transaksi tanpa Adjustment).";
+    return "ECLAT mencari kombinasi produk dari daftar transaksi (9.464 transaksi tanpa Adjustment).";
   }
   if (modeKey === "fpgrowth") {
-    return "FP-Growth menelusuri kombinasi belanja lewat struktur pohon frekuensi FP-Tree (9.465 transaksi).";
+    return "FP-Growth menelusuri kombinasi belanja melalui struktur pohon frekuensi FP-Tree (9.465 transaksi).";
   }
-  return "Menjalankan ECLAT dan FP-Growth sekaligus lalu mengelompokkan hasil identik atau membandingkan selisih metriknya.";
+  return "Menjalankan ECLAT dan FP-Growth sekaligus dalam satu tampilan terpadu tanpa duplikasi baris.";
 }
 
 function AssociationInner() {
   const router = useRouter();
   const sp = useSearchParams();
-  const tab: TabId = resolveTab(sp.get("tab"));
+  const rawTab = sp.get("tab");
+  const tab: TabId = resolveTab(rawTab);
 
+  // Default: Bandingkan Kedua Metode (ECLAT & FP-Growth)
   const [selectedAlgs, setSelectedAlgs] = useState<string[]>(["eclat", "fpgrowth"]);
   const [config, setConfig] = useState<AssocConfigPayload | null>(null);
   const [methodChangedNotice, setMethodChangedNotice] = useState(false);
 
-  // Submenu 1: Single Recommendation
-  const [singleProducts, setSingleProducts] = useState<string[]>(["Toast"]);
-  const [singleRes, setSingleRes] = useState<RecommendPayload | null>(null);
-  const [singleErr, setSingleErr] = useState<string | null>(null);
-  const [singleBusy, setSingleBusy] = useState(false);
-  const singleSeqRef = useRef(0);
+  // Overview state for Ringkasan Statistik, Grafik, & Kesimpulan (unfiltered totals per active algorithm)
+  const [overviewBundles, setOverviewBundles] = useState<BundlesPayload | null>(null);
+  const [overviewRules, setOverviewRules] = useState<RulesQueryPayload | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewErr, setOverviewErr] = useState<string | null>(null);
+  const overviewSeqRef = useRef(0);
 
-  // Submenu 2: Pola Pembelian Produk
+  // Bundling explorer inside Ringkasan Pola Pembelian
+  const [bundlesData, setBundlesData] = useState<BundlesPayload | null>(null);
+  const [knownBundleSizes, setKnownBundleSizes] = useState<string[]>(["2", "3"]);
+  const [bundlesLoading, setBundlesLoading] = useState(false);
+  const [bundlesErr, setBundlesErr] = useState<string | null>(null);
+  const [bundleSizeFilter, setBundleSizeFilter] = useState<"all" | "2" | "3">("all");
+  const [bundleSearch, setBundleSearch] = useState("");
+  const [bundleSort, setBundleSort] = useState<"support_desc" | "count_desc" | "size_desc">(
+    "support_desc"
+  );
+  const [showAllBundles, setShowAllBundles] = useState(false);
+  const [selectedBundleDetail, setSelectedBundleDetail] = useState<BundleRow | null>(null);
+  const bundlesSeqRef = useRef(0);
+
+  // Rules explorer inside Ringkasan Pola Pembelian
   const [rulesData, setRulesData] = useState<RulesQueryPayload | null>(null);
   const [rulesLoading, setRulesLoading] = useState(false);
   const [rulesErr, setRulesErr] = useState<string | null>(null);
   const [patternSearch, setPatternSearch] = useState("");
   const [patternAntecedentFilter, setPatternAntecedentFilter] = useState<string[]>([]);
   const [liftRelation, setLiftRelation] = useState<LiftRelationFilter>("positive");
-  const [patternSort, setPatternSort] = useState<"confidence_desc" | "lift_desc" | "support_desc">("confidence_desc");
+  const [patternSort, setPatternSort] = useState<"confidence_desc" | "lift_desc" | "support_desc">(
+    "confidence_desc"
+  );
   const [minSupPct, setMinSupPct] = useState("1");
   const [minConfPct, setMinConfPct] = useState("30");
   const [minLiftInput, setMinLiftInput] = useState("1");
   const [matchMode, setMatchMode] = useState<"subset" | "exact">("subset");
+  const [showAllRules, setShowAllRules] = useState(false);
   const [selectedPatternDetail, setSelectedPatternDetail] = useState<GroupedRuleRow | null>(null);
   const rulesSeqRef = useRef(0);
 
-  // Submenu 3: Batch
+  // Submenu 2: Analisis Keranjang
+  const [cartProducts, setCartProducts] = useState<string[]>(["Toast"]);
+  const [cartRes, setCartRes] = useState<RecommendPayload | null>(null);
+  const [cartErr, setCartErr] = useState<string | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const cartSeqRef = useRef(0);
+
+  // Submenu 3: Analisis Banyak Transaksi
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<AssocPreview | null>(null);
   const [batchRes, setBatchRes] = useState<AssocBatchRun | null>(null);
@@ -356,22 +386,23 @@ function AssociationInner() {
   const [expandedBatchTid, setExpandedBatchTid] = useState<string | null>(null);
   const batchSeqRef = useRef(0);
 
-  // Submenu 4: Bundles
-  const [bundlesData, setBundlesData] = useState<BundlesPayload | null>(null);
-  const [knownBundleSizes, setKnownBundleSizes] = useState<string[]>(["2", "3"]);
-  const [bundlesLoading, setBundlesLoading] = useState(false);
-  const [bundlesErr, setBundlesErr] = useState<string | null>(null);
-  const [bundleSizeFilter, setBundleSizeFilter] = useState<"all" | "2" | "3">("all");
-  const [bundleSearch, setBundleSearch] = useState("");
-  const [bundleSort, setBundleSort] = useState<"support_desc" | "count_desc" | "size_desc">("support_desc");
-  const [selectedBundleDetail, setSelectedBundleDetail] = useState<BundleRow | null>(null);
-  const bundlesSeqRef = useRef(0);
-
   useEffect(() => {
     apiGet<AssocConfigPayload>("/association/config")
       .then((res) => setConfig(res.data))
       .catch(() => {});
   }, []);
+
+  // Scroll smoothly to target section when arriving via legacy ?tab=bundles or ?tab=patterns
+  useEffect(() => {
+    if (tab !== "summary") return;
+    const targetId =
+      rawTab === "bundles" ? "ide-paket" : rawTab === "patterns" ? "pola-pembelian" : null;
+    if (!targetId) return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [tab, rawTab]);
 
   const methodMode: "eclat" | "fpgrowth" | "both" =
     selectedAlgs.length === 2
@@ -380,61 +411,76 @@ function AssociationInner() {
         ? "fpgrowth"
         : "eclat";
 
-  const previewUploadedFile = useCallback(
-    async (f: File, algs: string[]) => {
-      const seq = ++batchSeqRef.current;
-      setFile(f);
-      setPreview(null);
-      setBatchRes(null);
-      setBatchErr(null);
-      setPreviewBusy(true);
-      setBatchBusy(false);
-      setExpandedBatchTid(null);
-      const fd = new FormData();
-      fd.append("file", f);
-      fd.append("algorithms", algs.join(","));
-      fd.append("min_support", String(DEFAULT_CRITERIA.min_support));
-      fd.append("min_confidence", String(DEFAULT_CRITERIA.min_confidence));
-      fd.append("min_lift", String(DEFAULT_CRITERIA.min_lift));
-      fd.append("lift_relation", DEFAULT_CRITERIA.lift_relation);
-      try {
-        const res = await apiPostForm<AssocPreview>("/association/batch/preview", fd);
-        if (seq === batchSeqRef.current) {
-          setPreview(res.data);
-        }
-      } catch (err) {
-        if (seq === batchSeqRef.current) {
-          setPreview(null);
-          setBatchErr((err as ApiClientError).message);
-        }
-      } finally {
-        if (seq === batchSeqRef.current) {
-          setPreviewBusy(false);
+  // Load unfiltered summary metrics + charts whenever active algorithms change
+  const loadOverview = useCallback(async () => {
+    const seq = ++overviewSeqRef.current;
+    setOverviewLoading(true);
+    setOverviewErr(null);
+    try {
+      const [bRes, rRes] = await Promise.all([
+        apiPostJson<BundlesPayload>("/association/bundles/query", {
+          algorithms: selectedAlgs,
+          min_size: 2,
+          max_size: 3,
+          sort: "support_desc",
+          page_size: 100,
+        }),
+        apiPostJson<RulesQueryPayload>("/association/rules/query", {
+          algorithms: selectedAlgs,
+          lift_relation: "all",
+          min_lift: 0,
+          sort: "lift_desc",
+          page_size: 100,
+        }),
+      ]);
+      if (seq === overviewSeqRef.current) {
+        setOverviewBundles(bRes.data);
+        setOverviewRules(rRes.data);
+        if (bRes.data.available_sizes && bRes.data.available_sizes.length > 0) {
+          setKnownBundleSizes(bRes.data.available_sizes.map(String));
         }
       }
-    },
-    []
-  );
+    } catch {
+      if (seq === overviewSeqRef.current) {
+        setOverviewErr("Ringkasan pola pembelian belum dapat dimuat. Silakan coba kembali.");
+      }
+    } finally {
+      if (seq === overviewSeqRef.current) {
+        setOverviewLoading(false);
+      }
+    }
+  }, [selectedAlgs]);
 
-  const selectMethodMode = (mode: "eclat" | "fpgrowth" | "both") => {
-    const nextAlgs =
-      mode === "both" ? ["eclat", "fpgrowth"] : mode === "eclat" ? ["eclat"] : ["fpgrowth"];
-    if (nextAlgs.join(",") === [...selectedAlgs].sort().join(",")) return;
-    setSelectedAlgs(nextAlgs);
-    if (singleRes) {
-      setSingleRes(null);
-      setMethodChangedNotice(true);
+  const loadBundles = useCallback(async () => {
+    const seq = ++bundlesSeqRef.current;
+    setBundlesLoading(true);
+    setBundlesErr(null);
+    try {
+      const minSize = bundleSizeFilter === "3" ? 3 : 2;
+      const maxSize = bundleSizeFilter === "2" ? 2 : 3;
+      const res = await apiPostJson<BundlesPayload>("/association/bundles/query", {
+        algorithms: selectedAlgs,
+        min_size: minSize,
+        max_size: maxSize,
+        sort: bundleSort,
+        page_size: 100,
+      });
+      if (seq === bundlesSeqRef.current) {
+        setBundlesData(res.data);
+        if (res.data.available_sizes && res.data.available_sizes.length > 0) {
+          setKnownBundleSizes(res.data.available_sizes.map(String));
+        }
+      }
+    } catch {
+      if (seq === bundlesSeqRef.current) {
+        setBundlesErr("Daftar ide paket belum dapat dimuat. Silakan coba kembali.");
+      }
+    } finally {
+      if (seq === bundlesSeqRef.current) {
+        setBundlesLoading(false);
+      }
     }
-    setSingleErr(null);
-    setSelectedPatternDetail(null);
-    setSelectedBundleDetail(null);
-    if (file) {
-      void previewUploadedFile(file, nextAlgs);
-    } else {
-      setPreview(null);
-      setBatchRes(null);
-    }
-  };
+  }, [selectedAlgs, bundleSizeFilter, bundleSort]);
 
   const loadRules = useCallback(async () => {
     const seq = ++rulesSeqRef.current;
@@ -461,90 +507,126 @@ function AssociationInner() {
       }
     } catch {
       if (seq === rulesSeqRef.current) {
-        setRulesErr("Pola pembelian produk belum dapat dimuat. Silakan coba kembali.");
+        setRulesErr("Tabel pola pembelian produk belum dapat dimuat. Silakan coba kembali.");
       }
     } finally {
       if (seq === rulesSeqRef.current) {
         setRulesLoading(false);
       }
     }
-  }, [selectedAlgs, patternAntecedentFilter, patternSearch, matchMode, minSupPct, minConfPct, minLiftInput, liftRelation, patternSort]);
+  }, [
+    selectedAlgs,
+    patternAntecedentFilter,
+    patternSearch,
+    matchMode,
+    minSupPct,
+    minConfPct,
+    minLiftInput,
+    liftRelation,
+    patternSort,
+  ]);
 
-  const loadBundles = useCallback(async () => {
-    const seq = ++bundlesSeqRef.current;
-    setBundlesLoading(true);
-    setBundlesErr(null);
+  useEffect(() => {
+    if (tab === "summary") {
+      void loadOverview();
+      void loadBundles();
+      void loadRules();
+    }
+  }, [tab, loadOverview, loadBundles, loadRules]);
+
+  const previewUploadedFile = useCallback(async (f: File, algs: string[]) => {
+    const seq = ++batchSeqRef.current;
+    setFile(f);
+    setPreview(null);
+    setBatchRes(null);
+    setBatchErr(null);
+    setPreviewBusy(true);
+    setBatchBusy(false);
+    setExpandedBatchTid(null);
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("algorithms", algs.join(","));
+    fd.append("min_support", String(DEFAULT_CRITERIA.min_support));
+    fd.append("min_confidence", String(DEFAULT_CRITERIA.min_confidence));
+    fd.append("min_lift", String(DEFAULT_CRITERIA.min_lift));
+    fd.append("lift_relation", DEFAULT_CRITERIA.lift_relation);
     try {
-      const minSize = bundleSizeFilter === "3" ? 3 : 2;
-      const maxSize = bundleSizeFilter === "2" ? 2 : 3;
-      const res = await apiPostJson<BundlesPayload>("/association/bundles/query", {
-        algorithms: selectedAlgs,
-        min_size: minSize,
-        max_size: maxSize,
-        sort: bundleSort,
-        page_size: 100,
-      });
-      if (seq === bundlesSeqRef.current) {
-        setBundlesData(res.data);
-        if (res.data.available_sizes && res.data.available_sizes.length > 0) {
-          setKnownBundleSizes(res.data.available_sizes.map(String));
-        }
+      const res = await apiPostForm<AssocPreview>("/association/batch/preview", fd);
+      if (seq === batchSeqRef.current) {
+        setPreview(res.data);
       }
-    } catch {
-      if (seq === bundlesSeqRef.current) {
-        setBundlesErr("Kombinasi paket belum dapat dimuat. Silakan coba kembali.");
+    } catch (err) {
+      if (seq === batchSeqRef.current) {
+        setPreview(null);
+        setBatchErr((err as ApiClientError).message);
       }
     } finally {
-      if (seq === bundlesSeqRef.current) {
-        setBundlesLoading(false);
+      if (seq === batchSeqRef.current) {
+        setPreviewBusy(false);
       }
     }
-  }, [selectedAlgs, bundleSizeFilter, bundleSort]);
+  }, []);
 
-  useEffect(() => {
-    if (tab === "patterns") void loadRules();
-  }, [tab, loadRules]);
-
-  useEffect(() => {
-    if (tab === "bundles") void loadBundles();
-  }, [tab, loadBundles]);
+  const selectMethodMode = (mode: "eclat" | "fpgrowth" | "both") => {
+    const nextAlgs =
+      mode === "both" ? ["eclat", "fpgrowth"] : mode === "eclat" ? ["eclat"] : ["fpgrowth"];
+    if (nextAlgs.join(",") === [...selectedAlgs].sort().join(",")) return;
+    setSelectedAlgs(nextAlgs);
+    cartSeqRef.current += 1;
+    setCartBusy(false);
+    if (cartRes) {
+      setCartRes(null);
+      setMethodChangedNotice(true);
+    }
+    setCartErr(null);
+    setSelectedPatternDetail(null);
+    setSelectedBundleDetail(null);
+    if (file) {
+      void previewUploadedFile(file, nextAlgs);
+    } else {
+      setPreview(null);
+      setBatchRes(null);
+    }
+  };
 
   const handleBasketChange = (next: string[]) => {
-    setSingleProducts(next);
-    setSingleRes(null);
-    setSingleErr(null);
+    cartSeqRef.current += 1;
+    setCartBusy(false);
+    setCartProducts(next);
+    setCartRes(null);
+    setCartErr(null);
     setMethodChangedNotice(false);
   };
 
-  const runSingle = async () => {
-    if (singleProducts.length === 0) {
-      setSingleErr("Pilih minimal satu produk untuk memulai analisis.");
+  const runCartAnalysis = async () => {
+    if (cartProducts.length === 0) {
+      setCartErr("Pilih minimal satu produk untuk memulai analisis.");
       return;
     }
-    const seq = ++singleSeqRef.current;
-    setSingleBusy(true);
-    setSingleErr(null);
+    const seq = ++cartSeqRef.current;
+    setCartBusy(true);
+    setCartErr(null);
     setMethodChangedNotice(false);
     try {
       const res = await apiPostJson<RecommendPayload>("/association/recommend", {
         algorithms: selectedAlgs,
-        products: singleProducts,
+        products: cartProducts,
         min_support: DEFAULT_CRITERIA.min_support,
         min_confidence: DEFAULT_CRITERIA.min_confidence,
         min_lift: DEFAULT_CRITERIA.min_lift,
         lift_relation: DEFAULT_CRITERIA.lift_relation,
         sort: "confidence_desc",
       });
-      if (seq === singleSeqRef.current) {
-        setSingleRes(res.data);
+      if (seq === cartSeqRef.current) {
+        setCartRes(res.data);
       }
     } catch {
-      if (seq === singleSeqRef.current) {
-        setSingleErr("Analisis belum dapat dilakukan. Silakan coba kembali.");
+      if (seq === cartSeqRef.current) {
+        setCartErr("Analisis belum dapat dilakukan. Silakan coba kembali.");
       }
     } finally {
-      if (seq === singleSeqRef.current) {
-        setSingleBusy(false);
+      if (seq === cartSeqRef.current) {
+        setCartBusy(false);
       }
     }
   };
@@ -593,6 +675,65 @@ function AssociationInner() {
     }
   };
 
+  // Derived Overview Metrics & Charts (3.A, 3.B, 3.E)
+  const overviewGroupedRules = useMemo(() => overviewRules?.grouped_items || [], [overviewRules]);
+  const positiveOverviewRules = useMemo(
+    () =>
+      overviewGroupedRules
+        .filter((r) => r.lift_relation === "positive")
+        .sort((a, b) => b.lift - a.lift || b.confidence - a.confidence),
+    [overviewGroupedRules]
+  );
+
+  const strongestLiftRule = positiveOverviewRules[0] || null;
+  const highestConfidencePositiveRule = useMemo(() => {
+    if (positiveOverviewRules.length === 0) return null;
+    return [...positiveOverviewRules].sort(
+      (a, b) => b.confidence - a.confidence || b.lift - a.lift
+    )[0];
+  }, [positiveOverviewRules]);
+
+  const topBundleOverall = overviewBundles?.top_bundle || overviewBundles?.items?.[0] || null;
+
+  const positiveLinkedBundles = useMemo(() => {
+    const items = overviewBundles?.items || [];
+    return items.filter((b) => b.linked_rules?.some((lr) => lr.lift_relation === "positive"));
+  }, [overviewBundles]);
+
+  const popularBundlesChartData = useMemo(() => {
+    return (overviewBundles?.items || []).slice(0, 10).map((b) => ({
+      name: b.items.join(" + "),
+      supportRatio: b.support,
+      supportPct: Number((b.support * 100).toFixed(2)),
+      count: b.count,
+      estimated: b.count_is_estimated,
+    }));
+  }, [overviewBundles]);
+
+  const strongestLiftChartData = useMemo(() => {
+    return positiveOverviewRules.slice(0, 10).map((r) => ({
+      name: `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`,
+      antecedent: r.antecedent.join(" + "),
+      consequent: r.consequent.join(" + "),
+      liftVal: Number(r.lift.toFixed(2)),
+      liftRaw: r.lift,
+      confidenceRatio: r.confidence,
+      supportRatio: r.support,
+    }));
+  }, [positiveOverviewRules]);
+
+  // Filtered bundles & rules inside Ringkasan Pola Pembelian
+  const filteredBundles = useMemo(() => {
+    const rows = bundlesData?.items || [];
+    const q = bundleSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((b) => b.items.some((it) => it.toLowerCase().includes(q)));
+  }, [bundlesData, bundleSearch]);
+
+  const displayedBundles = showAllBundles
+    ? filteredBundles
+    : filteredBundles.slice(0, INITIAL_BUNDLE_CARDS);
+
   const filteredGroupedRules = useMemo(() => {
     const rows = rulesData?.grouped_items || [];
     const q = patternSearch.trim().toLowerCase();
@@ -603,6 +744,10 @@ function AssociationInner() {
         r.consequent.some((c) => c.toLowerCase().includes(q))
     );
   }, [rulesData, patternSearch]);
+
+  const displayedRules = showAllRules
+    ? filteredGroupedRules
+    : filteredGroupedRules.slice(0, INITIAL_RULE_ROWS);
 
   const rulesSummary = useMemo(() => {
     if (rulesData?.summary) return rulesData.summary;
@@ -630,52 +775,15 @@ function AssociationInner() {
     };
   }, [rulesData, filteredGroupedRules]);
 
-  const patternDistributionData = useMemo(() => {
-    return [
-      { name: "Lebih Sering dari Biasanya", jumlah: rulesSummary.positive_count, color: RELATION_CHART_COLORS.positive },
-      { name: "Sesuai Kebiasaan Umum", jumlah: rulesSummary.neutral_count, color: RELATION_CHART_COLORS.neutral },
-      { name: "Lebih Jarang dari Biasanya", jumlah: rulesSummary.negative_count, color: RELATION_CHART_COLORS.negative },
-    ];
-  }, [rulesSummary]);
-
-  const patternTopChartData = useMemo(() => {
-    return filteredGroupedRules.slice(0, 8).map((r) => ({
-      name: `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`,
-      shortName: `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`,
-      antecedent: r.antecedent.join(" + "),
-      consequent: r.consequent.join(" + "),
-      confidenceRatio: r.confidence,
-      confidencePct: Number((r.confidence * 100).toFixed(1)),
-      supportRatio: r.support,
-      liftRaw: r.lift,
-      color: RELATION_CHART_COLORS[r.lift_relation] || "#159A8C",
-    }));
-  }, [filteredGroupedRules]);
-
-  const filteredBundles = useMemo(() => {
-    const rows = bundlesData?.items || [];
-    const q = bundleSearch.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((b) => b.items.some((it) => it.toLowerCase().includes(q)));
-  }, [bundlesData, bundleSearch]);
-
-  const availableSizes = knownBundleSizes;
-
-  const bundleSizeChartData = useMemo(() => {
-    const ss = bundlesData?.size_summary || {};
-    return Object.entries(ss).map(([k, v]) => ({
-      name: `Paket ${k} produk`,
-      jumlah: v,
-    }));
-  }, [bundlesData]);
-
   const bundleExportRows = () =>
     filteredBundles.map((b) => ({
       kombinasi_produk: b.items.join(" + "),
       jumlah_produk: b.size,
       support: `${(b.support * 100).toFixed(2)}%`,
       jumlah_transaksi: b.count ?? "",
-      keterangan_jumlah_transaksi: b.count_is_estimated ? "Estimasi dari Support" : "Data historis aktual",
+      keterangan_jumlah_transaksi: b.count_is_estimated
+        ? "Estimasi dari Support"
+        : "Data historis aktual",
       metode: b.algorithms.map((a) => algLabel(a)).join(", "),
       interpretasi: b.interpretation || "",
     }));
@@ -760,7 +868,7 @@ function AssociationInner() {
 
   return (
     <PageEnter className="container">
-      {/* Header Halaman (5.2) */}
+      {/* 1. Judul dan deskripsi halaman */}
       <div className="pageHeader">
         <h1>Temukan Peluang Penjualan dari Kebiasaan Belanja Pelanggan</h1>
         <p className="pageLead">
@@ -773,7 +881,7 @@ function AssociationInner() {
         </p>
       </div>
 
-      {/* Metode Analisis (5.3) */}
+      {/* 2. Pemilihan Metode Analisis */}
       <section className="glassCard" style={{ marginBottom: 20 }}>
         <div
           style={{
@@ -790,7 +898,12 @@ function AssociationInner() {
               {methodDescription(methodMode)}
             </p>
           </div>
-          <div className="algSelectorRow" style={{ marginBottom: 0 }} role="group" aria-label="Metode Analisis">
+          <div
+            className="algSelectorRow"
+            style={{ marginBottom: 0 }}
+            role="group"
+            aria-label="Metode Analisis"
+          >
             <button
               type="button"
               className={`algOption ${methodMode === "eclat" ? "algOptionActive" : ""}`}
@@ -826,14 +939,13 @@ function AssociationInner() {
         </div>
       </section>
 
-      {/* Submenu 4 tab (5.4) */}
+      {/* 3. Tiga Submenu Utama */}
       <div className="tabRow" role="tablist" aria-label="Submenu Rekomendasi Produk">
         {(
           [
-            ["single", "Rekomendasi Produk"],
-            ["patterns", "Pola Pembelian Produk"],
+            ["summary", "Ringkasan Pola Pembelian"],
+            ["cart", "Analisis Keranjang"],
             ["batch", "Analisis Banyak Transaksi"],
-            ["bundles", "Ide Paket & Bundling"],
           ] as Array<[TabId, string]>
         ).map(([id, label]) => (
           <button
@@ -850,30 +962,1118 @@ function AssociationInner() {
       </div>
 
       {/* ===================================================================== */}
-      {/* SUBMENU 1: REKOMENDASI PRODUK (single)                                */}
+      {/* SUBMENU 1 (DEFAULT): RINGKASAN POLA PEMBELIAN                         */}
       {/* ===================================================================== */}
-      {tab === "single" && (
+      {tab === "summary" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+          <div>
+            <h2>Ringkasan Kebiasaan Pembelian Produk</h2>
+            <p className="pageLead" style={{ marginTop: 6 }}>
+              Pahami kombinasi produk yang paling sering dibeli bersama dan hubungan antarproduk dari
+              riwayat transaksi The Bread Basket dalam satu tampilan terpadu.
+            </p>
+          </div>
+
+          {overviewErr && (
+            <div className="alertBox alertError" role="alert">
+              <XCircle size={18} /> <span>{overviewErr}</span>
+            </div>
+          )}
+
+          {overviewLoading && !overviewBundles && <div className="skeleton" style={{ height: 140 }} />}
+
+          {/* 4. Empat Kartu Statistik Ringkasan (3.A) */}
+          {(overviewBundles || overviewRules) && (
+            <div className="gridKpi">
+              <div className="statCard">
+                <span className="metricCellLabel">Kombinasi produk ditemukan</span>
+                <div className="statValue">{fmtInt(overviewBundles?.total ?? 0)}</div>
+                <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                  Paket {fmtInt(overviewBundles?.size_summary?.["2"] ?? 0)} dua produk &amp;{" "}
+                  {fmtInt(overviewBundles?.size_summary?.["3"] ?? 0)} tiga produk
+                </p>
+              </div>
+
+              <div className="statCard">
+                <span className="metricCellLabel">Aturan pembelian ditemukan</span>
+                <div className="statValue">{fmtInt(overviewRules?.grouped_total ?? 0)}</div>
+                <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                  {fmtInt(positiveOverviewRules.length)} lebih sering dari biasanya (Lift &gt; 1)
+                </p>
+              </div>
+
+              <div className="statCard">
+                <span className="metricCellLabel">Kombinasi paling populer</span>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: "1.02rem",
+                    color: "var(--espresso-ink)",
+                    marginTop: 6,
+                  }}
+                >
+                  {topBundleOverall ? topBundleOverall.items.join(" + ") : "Tidak ada"}
+                </div>
+                <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                  {topBundleOverall
+                    ? `Muncul bersama pada ${fmtPct2(topBundleOverall.support)} transaksi`
+                    : "Belum ada kombinasi"}
+                </p>
+              </div>
+
+              <div className="statCard">
+                <span className="metricCellLabel">Hubungan terkuat (Lift positif)</span>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: "1.02rem",
+                    color: "var(--espresso-ink)",
+                    marginTop: 6,
+                  }}
+                >
+                  {strongestLiftRule
+                    ? `${strongestLiftRule.antecedent.join(" + ")} → ${strongestLiftRule.consequent.join(" + ")}`
+                    : "Tidak ada"}
+                </div>
+                <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
+                  {strongestLiftRule
+                    ? `Lift ${fmtLift(strongestLiftRule.lift)} · ${fmtPct1(strongestLiftRule.confidence)} beli pasangan`
+                    : "Tidak ada hubungan Lift positif"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 5. Dua Grafik Pola Pembelian (3.B) */}
+          {(popularBundlesChartData.length > 0 || strongestLiftChartData.length > 0) && (
+            <div className="gridTwo">
+              <div className="chartCard">
+                <h3 style={{ marginBottom: 4 }}>Kombinasi Produk Paling Populer</h3>
+                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
+                  Maksimal 10 kombinasi teratas berdasarkan persentase transaksi yang memuat
+                  produk-produk tersebut secara bersamaan (Support).
+                </p>
+                <div className="chartBox" style={{ height: 290 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={popularBundlesChartData}
+                      layout="vertical"
+                      margin={{ top: 6, right: 18, left: 10, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
+                      <XAxis
+                        type="number"
+                        tick={{ fill: "#2B211D", fontSize: 12 }}
+                        tickFormatter={(v) => `${String(v).replace(".", ",")}%`}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={145}
+                        tick={{ fill: "#2B211D", fontSize: 12 }}
+                      />
+                      <Tooltip
+                        formatter={(_val: number, _n, item) => [
+                          `${fmtPct2(item?.payload?.supportRatio)} transaksi (${
+                            item?.payload?.estimated ? "≈ " : ""
+                          }${fmtInt(item?.payload?.count)} struk)`,
+                          item?.payload?.name || "Kombinasi",
+                        ]}
+                      />
+                      <Bar dataKey="supportPct" fill="#8A5A44" radius={[0, 8, 8, 0]} maxBarSize={22} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="chartCard">
+                <h3 style={{ marginBottom: 4 }}>Hubungan Pembelian Produk Terkuat</h3>
+                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
+                  Diurutkan berdasarkan Lift tertinggi (Lift &gt; 1). Hubungan kuat tidak selalu
+                  berarti kombinasi tersebut memiliki jumlah transaksi paling banyak.
+                </p>
+                {strongestLiftChartData.length === 0 ? (
+                  <div className="insetBlock" style={{ marginTop: 20 }}>
+                    Belum ada aturan dengan hubungan positif pada metode aktif.
+                  </div>
+                ) : (
+                  <div className="chartBox" style={{ height: 290 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={strongestLiftChartData}
+                        layout="vertical"
+                        margin={{ top: 6, right: 18, left: 10, bottom: 4 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
+                        <XAxis
+                          type="number"
+                          domain={[0.8, "auto"]}
+                          tick={{ fill: "#2B211D", fontSize: 12 }}
+                          tickFormatter={(v) => `${String(v).replace(".", ",")}×`}
+                        />
+                        <YAxis
+                          type="category"
+                          dataKey="name"
+                          width={150}
+                          tick={{ fill: "#2B211D", fontSize: 12 }}
+                        />
+                        <Tooltip
+                          formatter={(_val: number, _n, item) => [
+                            `Lift ${fmtLift(item?.payload?.liftRaw)} · ${fmtPct1(
+                              item?.payload?.confidenceRatio
+                            )} beli pasangan (Support ${fmtPct2(item?.payload?.supportRatio)})`,
+                            `${item?.payload?.antecedent} → ${item?.payload?.consequent}`,
+                          ]}
+                        />
+                        <Bar
+                          dataKey="liftVal"
+                          fill="#159A8C"
+                          radius={[0, 8, 8, 0]}
+                          maxBarSize={22}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 6. Ide Paket dan Bundling Unggulan (3.C) */}
+          <section
+            id="ide-paket"
+            style={{ display: "flex", flexDirection: "column", gap: 16 }}
+            aria-label="Ide Paket dan Bundling"
+          >
+            <div>
+              <h2>Ide Paket &amp; Bundling Produk</h2>
+              <p className="pageLead" style={{ marginTop: 4 }}>
+                Inspirasi kombinasi paket produk berdasarkan barang yang sering muncul dalam satu
+                struk belanja.
+              </p>
+            </div>
+
+            <div className="alertBox alertInfo">
+              <Info size={19} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ fontSize: "0.88rem", maxWidth: "70ch" }}>
+                <p>
+                  Popularitas paket menunjukkan seberapa sering beberapa produk ditemukan dalam satu
+                  transaksi. Sementara itu, hubungan pembelian menunjukkan apakah produk tersebut
+                  dibeli bersama lebih sering atau lebih jarang dibandingkan kebiasaan pembelian
+                  secara umum.
+                </p>
+                <p style={{ marginTop: 6, fontWeight: 600 }}>
+                  Kombinasi yang populer belum tentu memiliki hubungan pembelian yang positif, dan
+                  popularitas paket bukan jaminan kenaikan keuntungan.
+                </p>
+              </div>
+            </div>
+
+            {/* Filter Ide Paket */}
+            <div className="glassCard">
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  marginBottom: 14,
+                }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }} role="group" aria-label="Filter ukuran paket">
+                  <button
+                    type="button"
+                    className={`tabPill ${bundleSizeFilter === "all" ? "tabPillActive" : ""}`}
+                    onClick={() => setBundleSizeFilter("all")}
+                  >
+                    Semua Paket
+                  </button>
+                  {knownBundleSizes.map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      className={`tabPill ${bundleSizeFilter === sz ? "tabPillActive" : ""}`}
+                      onClick={() => setBundleSizeFilter(sz as "2" | "3")}
+                    >
+                      Paket {sz} Produk
+                    </button>
+                  ))}
+                </div>
+
+                {filteredBundles.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btnDownload"
+                      onClick={() => void downloadExport("bundles", "csv", bundleExportRows())}
+                    >
+                      <Download size={16} /> Unduh CSV
+                    </button>
+                    <button
+                      type="button"
+                      className="btnSecondary"
+                      onClick={() => void downloadExport("bundles", "xlsx", bundleExportRows())}
+                    >
+                      <Download size={16} /> Unduh Excel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  gap: 12,
+                  alignItems: "end",
+                }}
+              >
+                <div>
+                  <label className="fieldLabel" htmlFor="bnd-search">
+                    Cari produk dalam ide paket
+                  </label>
+                  <div style={{ position: "relative" }}>
+                    <Search
+                      size={16}
+                      style={{
+                        position: "absolute",
+                        left: 12,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        color: "var(--muted-cocoa)",
+                      }}
+                    />
+                    <input
+                      id="bnd-search"
+                      type="search"
+                      className="inputControl"
+                      style={{ paddingLeft: 36 }}
+                      placeholder="Contoh: Bread, Coffee, Pastry…"
+                      value={bundleSearch}
+                      onChange={(e) => setBundleSearch(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="fieldLabel" htmlFor="bnd-sort">
+                    Urutkan paket
+                  </label>
+                  <select
+                    id="bnd-sort"
+                    className="inputControl"
+                    value={bundleSort}
+                    onChange={(e) =>
+                      setBundleSort(
+                        e.target.value as "support_desc" | "count_desc" | "size_desc"
+                      )
+                    }
+                  >
+                    <option value="support_desc">Persentase Dibeli Bersama Tertinggi</option>
+                    <option value="count_desc">Jumlah Transaksi Terbanyak</option>
+                    <option value="size_desc">Jumlah Produk Terbanyak</option>
+                  </select>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    className="btnSecondary"
+                    onClick={() => {
+                      setBundleSizeFilter("all");
+                      setBundleSearch("");
+                      setBundleSort("support_desc");
+                      setSelectedBundleDetail(null);
+                    }}
+                  >
+                    Reset Filter Paket
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {bundlesErr && (
+              <div className="alertBox alertError" role="alert">
+                <XCircle size={18} /> <span>{bundlesErr}</span>
+              </div>
+            )}
+
+            {bundlesLoading && !bundlesData && <div className="skeleton" style={{ height: 200 }} />}
+
+            {bundlesData && filteredBundles.length === 0 && (
+              <div className="glassCard">
+                <p style={{ color: "var(--muted-cocoa)" }}>
+                  Belum ditemukan kombinasi paket yang sesuai dengan filter dan pencarian saat ini.
+                </p>
+              </div>
+            )}
+
+            {/* Kartu Kombinasi Unggulan (4 teratas default, atau seluruhnya bila dibuka) */}
+            {filteredBundles.length > 0 && (
+              <div className="gridTwo">
+                {displayedBundles.map((b) => (
+                  <article key={b.items.join("|")} className="glassCard">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <span className="badge badgeInfo">{b.size} jenis produk</span>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {b.algorithms.map((a) => (
+                          <span key={a} className="badge badgeNeutral">
+                            <span
+                              className="algDot"
+                              style={{ background: algColor(a), width: 8, height: 8 }}
+                            />
+                            {algLabel(a)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <h3>{b.items.join(" + ")}</h3>
+
+                    <div
+                      className="metricStrip"
+                      style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}
+                    >
+                      <div className="metricCell">
+                        <span className="metricCellLabel">Persentase dibeli bersama</span>
+                        <span className="metricCellVal">{fmtPct2(b.support)}</span>
+                      </div>
+                      <div className="metricCell">
+                        <span className="metricCellLabel">
+                          {b.count_is_estimated
+                            ? "Perkiraan jumlah transaksi"
+                            : "Jumlah transaksi historis"}
+                        </span>
+                        <span className="metricCellVal">
+                          {b.count != null
+                            ? `${b.count_is_estimated ? "≈ " : ""}${fmtInt(b.count)} struk`
+                            : "—"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)", marginTop: 12 }}>
+                      {b.interpretation}
+                    </p>
+
+                    {b.linked_rules && b.linked_rules.length > 0 ? (
+                      <div style={{ marginTop: 8, fontSize: "0.82rem", color: "var(--prose-roast)" }}>
+                        {b.linked_rules.map((lr, idx) => (
+                          <div key={idx}>
+                            <strong>Aturan terkait:</strong> {lr.direction} · Lift{" "}
+                            {fmtLift(lr.lift)} ({lr.ui_label})
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p style={{ marginTop: 8, fontSize: "0.82rem", color: "var(--muted-cocoa)" }}>
+                        Lift aturan asosiasi tidak tersedia untuk kombinasi ini pada ambang batas
+                        aktif.
+                      </p>
+                    )}
+
+                    <div className="insetBlock" style={{ marginTop: 12 }}>
+                      <div
+                        style={{
+                          fontSize: "0.84rem",
+                          fontWeight: 700,
+                          color: "var(--espresso-ink)",
+                          marginBottom: 2,
+                        }}
+                      >
+                        Ide promosi yang dapat dipertimbangkan
+                      </div>
+                      <p style={{ fontSize: "0.84rem", color: "var(--prose-roast)" }}>{b.idea}</p>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btnGhost"
+                      style={{ marginTop: 10, paddingLeft: 0 }}
+                      onClick={() => setSelectedBundleDetail(b)}
+                    >
+                      Lihat Detail Kombinasi
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {selectedBundleDetail && (
+              <div className="glassCard" role="region" aria-label="Detail Kombinasi Paket">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <h3>Detail Kombinasi: {selectedBundleDetail.items.join(" + ")}</h3>
+                  <button
+                    type="button"
+                    className="btnSecondary"
+                    style={{ minHeight: 36, padding: "0 14px" }}
+                    onClick={() => setSelectedBundleDetail(null)}
+                  >
+                    Tutup Detail
+                  </button>
+                </div>
+                <p style={{ fontSize: "0.9rem", color: "var(--prose-roast)", marginBottom: 10 }}>
+                  {selectedBundleDetail.interpretation}
+                </p>
+                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 12 }}>
+                  Rincian per metode:{" "}
+                  {selectedBundleDetail.algorithms
+                    .map((aid) => {
+                      const d = selectedBundleDetail.by_algorithm?.[aid];
+                      if (!d) return algLabel(aid);
+                      return `${algLabel(aid)} — Support ${fmtPct2(d.support)} (${
+                        d.count_is_estimated ? "estimasi ≈ " : "aktual "
+                      }${fmtInt(d.count)} dari ${fmtInt(d.total_transactions)} transaksi)`;
+                    })
+                    .join(" · ")}
+                </p>
+                {selectedBundleDetail.linked_rules &&
+                selectedBundleDetail.linked_rules.length > 0 ? (
+                  <div className="insetBlock">
+                    <h4 style={{ marginBottom: 6 }}>Aturan Asosiasi Terkait</h4>
+                    <div style={{ display: "grid", gap: 6, fontSize: "0.86rem" }}>
+                      {selectedBundleDetail.linked_rules.map((lr, idx) => (
+                        <div key={idx}>
+                          <strong>{lr.direction}</strong> — {lr.ui_label} (Lift{" "}
+                          {fmtLift(lr.lift)}, Support {fmtPct2(lr.support)}, Confidence{" "}
+                          {fmtPct1(lr.confidence)}). {lr.meaning}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="insetBlock">
+                    <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)" }}>
+                      Tidak ada aturan asosiasi yang memenuhi batas Confidence/Support untuk
+                      kombinasi ini, sehingga nilai Lift tidak tersedia.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {filteredBundles.length > INITIAL_BUNDLE_CARDS && (
+              <div style={{ display: "flex", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btnSecondary"
+                  onClick={() => setShowAllBundles((v) => !v)}
+                >
+                  {showAllBundles ? (
+                    <>
+                      <ChevronUp size={16} /> Ringkas ke {INITIAL_BUNDLE_CARDS} Paket Unggulan
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown size={16} /> Lihat Semua Ide Paket ({fmtInt(filteredBundles.length)})
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* 7. Jelajahi Pola Pembelian Produk (3.D) */}
+          <section
+            id="pola-pembelian"
+            style={{ display: "flex", flexDirection: "column", gap: 16 }}
+            aria-label="Jelajahi Pola Pembelian Produk"
+          >
+            <div>
+              <h2>Jelajahi Pola Pembelian Produk</h2>
+              <p className="pageLead" style={{ marginTop: 4 }}>
+                Telusuri arah hubungan antarproduk yang ditemukan dari riwayat transaksi. Aturan
+                identik dari ECLAT dan FP-Growth digabung menjadi satu baris terpadu.
+              </p>
+            </div>
+
+            <div className="glassCard">
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  marginBottom: 8,
+                }}
+                role="group"
+                aria-label="Filter kategori hubungan pembelian"
+              >
+                {(
+                  [
+                    ["all", "Semua Pola", "Menampilkan seluruh aturan hubungan (Lift berapa pun)"],
+                    [
+                      "positive",
+                      "Lebih Sering dari Biasanya",
+                      "Lift > 1: produk pasangan lebih sering dibeli bersama dibandingkan kebiasaan umumnya",
+                    ],
+                    [
+                      "neutral",
+                      "Sesuai Kebiasaan Umum",
+                      "Lift = 1: muncul bersama sesuai kebiasaan pembelian masing-masing",
+                    ],
+                    [
+                      "negative",
+                      "Lebih Jarang dari Biasanya",
+                      "Lift < 1: muncul bersama lebih jarang dibandingkan kebiasaan umumnya",
+                    ],
+                  ] as Array<[LiftRelationFilter, string, string]>
+                ).map(([rel, label, tip]) => (
+                  <button
+                    key={rel}
+                    type="button"
+                    title={tip}
+                    className={`tabPill ${liftRelation === rel ? "tabPillActive" : ""}`}
+                    onClick={() => {
+                      setLiftRelation(rel);
+                      if (rel !== "positive") setMinLiftInput("0");
+                      else setMinLiftInput("1");
+                      setSelectedPatternDetail(null);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
+                Menampilkan {fmtInt(rulesSummary.unique_patterns)} pola unik pada filter ini (
+                {fmtInt(rulesSummary.positive_count)} lebih sering dari biasanya,{" "}
+                {fmtInt(rulesSummary.neutral_or_negative_count)} sesuai kebiasaan/lebih jarang).
+              </p>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  gap: 12,
+                  alignItems: "end",
+                }}
+              >
+                <div>
+                  <label className="fieldLabel" htmlFor="pat-search">
+                    Cari produk (dibeli atau pasangan)
+                  </label>
+                  <div style={{ position: "relative" }}>
+                    <Search
+                      size={16}
+                      style={{
+                        position: "absolute",
+                        left: 12,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        color: "var(--muted-cocoa)",
+                      }}
+                    />
+                    <input
+                      id="pat-search"
+                      type="search"
+                      className="inputControl"
+                      style={{ paddingLeft: 36 }}
+                      placeholder="Contoh: Toast, Coffee, Cake…"
+                      value={patternSearch}
+                      onChange={(e) => setPatternSearch(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="fieldLabel" htmlFor="pat-sort">
+                    Urutkan aturan berdasarkan
+                  </label>
+                  <select
+                    id="pat-sort"
+                    className="inputControl"
+                    value={patternSort}
+                    onChange={(e) =>
+                      setPatternSort(
+                        e.target.value as "confidence_desc" | "lift_desc" | "support_desc"
+                      )
+                    }
+                  >
+                    <option value="confidence_desc">Persentase Pembelian Pasangan (Confidence)</option>
+                    <option value="support_desc">Frekuensi Dibeli Bersama (Support)</option>
+                    <option value="lift_desc">Kekuatan Hubungan (Lift)</option>
+                  </select>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btnSecondary"
+                    onClick={() => {
+                      setPatternSearch("");
+                      setPatternAntecedentFilter([]);
+                      setLiftRelation("positive");
+                      setPatternSort("confidence_desc");
+                      setMinSupPct("1");
+                      setMinConfPct("30");
+                      setMinLiftInput("1");
+                      setMatchMode("subset");
+                      setSelectedPatternDetail(null);
+                    }}
+                  >
+                    Reset Filter Pola
+                  </button>
+                </div>
+              </div>
+
+              <details
+                style={{
+                  marginTop: 14,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--hairline-cocoa)",
+                }}
+              >
+                <summary
+                  style={{
+                    cursor: "pointer",
+                    fontSize: "0.86rem",
+                    fontWeight: 600,
+                    color: "var(--espresso-ink)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <ChevronDown size={15} /> Pengaturan Analisis Lanjutan
+                </summary>
+
+                <div style={{ marginTop: 12, display: "grid", gap: 14 }}>
+                  <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                    {config?.mining_floors?.note ||
+                      "Pengaturan ini menyaring aturan yang sudah dihasilkan model (batas awal Support 1% dan Confidence 30%), tidak menjalankan mining ulang."}
+                  </p>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <label className="fieldLabel" htmlFor="adv-sup">
+                        Minimum Support (%)
+                      </label>
+                      <input
+                        id="adv-sup"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        className="inputControl"
+                        value={minSupPct}
+                        onChange={(e) => setMinSupPct(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="fieldLabel" htmlFor="adv-conf">
+                        Minimum Confidence (%)
+                      </label>
+                      <input
+                        id="adv-conf"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="1"
+                        className="inputControl"
+                        value={minConfPct}
+                        onChange={(e) => setMinConfPct(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="fieldLabel" htmlFor="adv-lift">
+                        Minimum Lift
+                      </label>
+                      <input
+                        id="adv-lift"
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        className="inputControl"
+                        value={minLiftInput}
+                        onChange={(e) => setMinLiftInput(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="fieldLabel" htmlFor="adv-match">
+                        Cara pencocokan produk awal
+                      </label>
+                      <select
+                        id="adv-match"
+                        className="inputControl"
+                        value={matchMode}
+                        onChange={(e) => setMatchMode(e.target.value as "subset" | "exact")}
+                      >
+                        <option value="subset">Termasuk produk pilihan</option>
+                        <option value="exact">Harus sama persis</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="fieldLabel">Saring Produk Awal Spesifik (opsional)</label>
+                    <ProductPicker
+                      purpose="association"
+                      selected={patternAntecedentFilter}
+                      onChange={setPatternAntecedentFilter}
+                      placeholder="Cari produk awal..."
+                      enableEnhancedCatalog
+                    />
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            {rulesErr && (
+              <div className="alertBox alertError" role="alert">
+                <XCircle size={18} /> <span>{rulesErr}</span>
+              </div>
+            )}
+
+            {rulesLoading && !rulesData && <div className="skeleton" style={{ height: 220 }} />}
+
+            {selectedPatternDetail && (
+              <div className="glassCard" role="region" aria-label="Detail Pola Pembelian">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <h3>
+                    Detail Pola: {selectedPatternDetail.antecedent.join(" + ")} →{" "}
+                    {selectedPatternDetail.consequent.join(" + ")}
+                  </h3>
+                  <button
+                    type="button"
+                    className="btnSecondary"
+                    style={{ minHeight: 36, padding: "0 14px" }}
+                    onClick={() => setSelectedPatternDetail(null)}
+                  >
+                    Tutup Detail
+                  </button>
+                </div>
+
+                <div className="metricStrip">
+                  <div className="metricCell">
+                    <span className="metricCellLabel">Frekuensi Dibeli Bersama (Support)</span>
+                    <span className="metricCellVal">{fmtPct2(selectedPatternDetail.support)}</span>
+                  </div>
+                  <div className="metricCell">
+                    <span className="metricCellLabel">
+                      Persentase Pembelian Pasangan (Confidence)
+                    </span>
+                    <span className="metricCellVal">
+                      {fmtPct1(selectedPatternDetail.confidence)}
+                    </span>
+                  </div>
+                  <div className="metricCell">
+                    <span className="metricCellLabel">Kekuatan Hubungan (Lift)</span>
+                    <span className="metricCellVal">{fmtLift(selectedPatternDetail.lift)}</span>
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 14, display: "grid", gap: 10 }}>
+                  <div>
+                    <h4 style={{ marginBottom: 4 }}>Penjelasan Sederhana</h4>
+                    <p style={{ fontSize: "0.9rem", color: "var(--prose-roast)" }}>
+                      {selectedPatternDetail.meaning}
+                    </p>
+                  </div>
+                  <div>
+                    <h4 style={{ marginBottom: 4 }}>Detail Teknis Analisis &amp; Perbandingan Metode</h4>
+                    <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)" }}>
+                      Kategori akademik: <strong>{selectedPatternDetail.lift_relation_label}</strong>.{" "}
+                      {selectedPatternDetail.algorithms
+                        .map((aid) => {
+                          const m = selectedPatternDetail.by_algorithm[aid];
+                          return `${algLabel(aid)} (Support ${fmtPct2(
+                            m?.support
+                          )}, Confidence ${fmtPct1(m?.confidence)}, Lift ${fmtLift(m?.lift)})`;
+                        })
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <div className="insetBlock">
+                    <h4 style={{ marginBottom: 4 }}>
+                      {selectedPatternDetail.can_recommend
+                        ? "Saran Pemanfaatan"
+                        : "Catatan Keterbatasan"}
+                    </h4>
+                    <p style={{ fontSize: "0.88rem", color: "var(--espresso-ink)" }}>
+                      {selectedPatternDetail.opportunity}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {rulesData && (
+              <div className="glassCard">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 10,
+                    marginBottom: 14,
+                  }}
+                >
+                  <div>
+                    <h3>
+                      Tabel Hubungan Pembelian Produk ({fmtInt(filteredGroupedRules.length)} pola)
+                    </h3>
+                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
+                      Menampilkan {fmtInt(displayedRules.length)} dari{" "}
+                      {fmtInt(filteredGroupedRules.length)} aturan unik.
+                    </p>
+                  </div>
+                  {filteredGroupedRules.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btnDownload"
+                        onClick={() => void downloadExport("rules", "csv", ruleExportRows())}
+                      >
+                        <Download size={16} /> Unduh CSV
+                      </button>
+                      <button
+                        type="button"
+                        className="btnSecondary"
+                        onClick={() => void downloadExport("rules", "xlsx", ruleExportRows())}
+                      >
+                        <Download size={16} /> Unduh Excel
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="tablePlain">
+                  <table className="dataTable">
+                    <thead>
+                      <tr>
+                        <th>Produk yang dibeli</th>
+                        <th>Produk yang cenderung ikut dibeli</th>
+                        <th className="numCell">Frekuensi dibeli bersama (Support)</th>
+                        <th className="numCell">Persentase pembelian pasangan (Confidence)</th>
+                        <th>Kekuatan hubungan (Lift)</th>
+                        <th>Sumber algoritma</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {displayedRules.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} style={{ textAlign: "center", padding: 26 }}>
+                            Belum ditemukan pola pembelian dengan kategori hubungan dan pengaturan
+                            filter saat ini. Tidak ada aturan tambahan yang dibuat secara otomatis.
+                          </td>
+                        </tr>
+                      ) : (
+                        displayedRules.map((r) => (
+                          <tr key={r.pair_key}>
+                            <td>
+                              <strong>{r.antecedent.join(" + ")}</strong>
+                            </td>
+                            <td>{r.consequent.join(" + ")}</td>
+                            <td className="numCell">{fmtPct2(r.support)}</td>
+                            <td className="numCell">{fmtPct1(r.confidence)}</td>
+                            <td>
+                              <span
+                                className={
+                                  r.lift_relation === "positive"
+                                    ? "badge badgeSuccess"
+                                    : r.lift_relation === "neutral"
+                                      ? "badge badgeNeutral"
+                                      : "badge badgeError"
+                                }
+                                title={r.lift_relation_label}
+                              >
+                                {fmtLift(r.lift)} · {relationUiLabel(r.lift_relation)}
+                              </span>
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                                {r.algorithms.map((a) => (
+                                  <span key={a} className="badge badgeNeutral">
+                                    {algLabel(a)}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btnGhost"
+                                style={{ minHeight: 34, padding: "0 10px", fontSize: "0.82rem" }}
+                                onClick={() => setSelectedPatternDetail(r)}
+                              >
+                                Lihat Detail
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {filteredGroupedRules.length > INITIAL_RULE_ROWS && (
+                  <div style={{ marginTop: 14, display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="btnSecondary"
+                      onClick={() => setShowAllRules((v) => !v)}
+                    >
+                      {showAllRules ? (
+                        <>
+                          <ChevronUp size={16} /> Ringkas ke {INITIAL_RULE_ROWS} Pola Unggulan
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown size={16} /> Lihat Semua Pola ({fmtInt(filteredGroupedRules.length)})
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* 8. Kesimpulan Pola dan Peluang Bisnis (3.E) */}
+          {(overviewBundles || overviewRules) && (
+            <section className="glassCard" aria-label="Kesimpulan dan Peluang Bisnis">
+              <h2 style={{ marginBottom: 6 }}>Kesimpulan Pola &amp; Peluang Bisnis</h2>
+              <p style={{ fontSize: "0.88rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
+                Ringkasan dinamis berdasarkan hasil analisis aktual{" "}
+                {methodMode === "both" ? "ECLAT & FP-Growth" : algLabel(selectedAlgs[0])}.
+              </p>
+
+              <div className="gridTwo">
+                <div className="insetBlock">
+                  <h3 style={{ fontSize: "0.95rem", marginBottom: 4 }}>Kombinasi Paling Populer</h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                    {topBundleOverall
+                      ? `${topBundleOverall.items.join(" + ")} menjadi kombinasi paling sering dibeli bersama (${fmtPct2(
+                          topBundleOverall.support
+                        )} atau ${topBundleOverall.count_is_estimated ? "perkiraan " : ""}${fmtInt(
+                          topBundleOverall.count
+                        )} transaksi).`
+                      : "Belum tersedia kombinasi produk pada metode aktif."}
+                  </p>
+                </div>
+
+                <div className="insetBlock">
+                  <h3 style={{ fontSize: "0.95rem", marginBottom: 4 }}>Hubungan Produk Terkuat</h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                    {strongestLiftRule
+                      ? `${strongestLiftRule.antecedent.join(" + ")} → ${strongestLiftRule.consequent.join(
+                          " + "
+                        )} memiliki hubungan positif tertinggi (Lift ${fmtLift(
+                          strongestLiftRule.lift
+                        )}), artinya ${strongestLiftRule.consequent.join(
+                          " + "
+                        )} paling menonjol kemunculannya pada transaksi berisi ${strongestLiftRule.antecedent.join(
+                          " + "
+                        )} dibanding rata-rata pembelian umumnya.`
+                      : "Belum ada aturan dengan hubungan positif pada metode aktif."}
+                  </p>
+                </div>
+
+                <div className="insetBlock">
+                  <h3 style={{ fontSize: "0.95rem", marginBottom: 4 }}>
+                    Produk Berpeluang Sebagai Pelengkap
+                  </h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                    {highestConfidencePositiveRule
+                      ? `${highestConfidencePositiveRule.consequent.join(
+                          ", "
+                        )} berpeluang ditawarkan sebagai produk pelengkap ketika pelanggan memesan ${highestConfidencePositiveRule.antecedent.join(
+                          " + "
+                        )} (${fmtPct1(
+                          highestConfidencePositiveRule.confidence
+                        )} transaksi tersebut juga memuat ${highestConfidencePositiveRule.consequent.join(
+                          ", "
+                        )}).`
+                      : "Belum ada rekomendasi pelengkap dengan hubungan positif."}
+                  </p>
+                </div>
+
+                <div className="insetBlock">
+                  <h3 style={{ fontSize: "0.95rem", marginBottom: 4 }}>
+                    Ide Paket Promosi yang Dapat Dipertimbangkan
+                  </h3>
+                  <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
+                    {positiveLinkedBundles.length > 0
+                      ? `Kombinasi seperti ${positiveLinkedBundles
+                          .slice(0, 3)
+                          .map((b) => b.items.join(" + "))
+                          .join(
+                            ", "
+                          )} dapat diuji sebagai paket promosi karena memiliki frekuensi kemunculan tinggi sekaligus hubungan pembelian positif. Tetap sesuaikan harga pokok, stok, dan minat pelanggan karena pola historis bukan jaminan kenaikan penjualan.`
+                      : topBundleOverall
+                        ? `Kombinasi seperti ${topBundleOverall.items.join(
+                            " + "
+                          )} layak ditinjau dari sisi stok dan kecocokan produk dengan mempertimbangkan hubungan pembeliannya.`
+                        : "Belum ada saran paket promosi pada data aktif."}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUBMENU 2: ANALISIS KERANJANG (cart / legacy single)                  */}
+      {/* ===================================================================== */}
+      {tab === "cart" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           <div>
-            <h2>Temukan Produk Pelengkap</h2>
+            <h2>Analisis Keranjang Belanja</h2>
             <p className="pageLead" style={{ marginTop: 6 }}>
-              Pilih produk yang sedang dibeli pelanggan. Sistem akan mencari produk tambahan yang
-              memiliki hubungan pembelian berdasarkan riwayat transaksi.
+              Pilih produk yang sedang dibeli pelanggan. Sistem akan mencari produk pelengkap yang
+              memiliki hubungan pembelian positif berdasarkan riwayat transaksi.
             </p>
           </div>
 
           <div className="gridWorkspace">
             <div className="glassCard">
-              <h3 style={{ marginBottom: 6 }}>Pilih Produk di Keranjang</h3>
+              <h3 style={{ marginBottom: 6 }}>Susun Keranjang Pelanggan</h3>
               <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
-                Seluruh 93 produk The Bread Basket dapat dipilih. Secara default, sistem hanya
-                menampilkan saran produk dengan hubungan pembelian positif (Lift &gt; 1).
+                Seluruh 93 produk The Bread Basket dapat dipilih. Produk yang sudah ada di keranjang
+                tidak akan direkomendasikan kembali.
               </p>
 
               <ProductPicker
                 purpose="association"
                 placeholder="Cari nama produk..."
-                selected={singleProducts}
+                selected={cartProducts}
                 onChange={handleBasketChange}
                 showRuleBadge
                 enableEnhancedCatalog
@@ -896,10 +2096,10 @@ function AssociationInner() {
                 </p>
               </div>
 
-              {singleErr && (
+              {cartErr && (
                 <div className="alertBox alertError" role="alert" style={{ marginTop: 14 }}>
                   <XCircle size={18} style={{ flexShrink: 0 }} />
-                  <span>{singleErr}</span>
+                  <span>{cartErr}</span>
                 </div>
               )}
 
@@ -907,46 +2107,45 @@ function AssociationInner() {
                 type="button"
                 className="btnPrimary"
                 style={{ marginTop: 16, width: "100%" }}
-                disabled={singleBusy}
-                onClick={runSingle}
+                disabled={cartBusy}
+                onClick={runCartAnalysis}
               >
                 <Sparkles size={17} />
-                {singleBusy ? "Mencari produk pelengkap…" : "Temukan Produk Pelengkap"}
+                {cartBusy ? "Mencari produk pelengkap…" : "Temukan Produk Pelengkap"}
               </button>
             </div>
 
             <div>
-              {singleBusy && (
+              {cartBusy && (
                 <div className="glassCard">
                   <div className="skeleton" style={{ height: 180 }} />
                 </div>
               )}
 
-              {!singleBusy && methodChangedNotice && !singleRes && (
+              {!cartBusy && methodChangedNotice && !cartRes && (
                 <div className="alertBox alertInfo" style={{ marginBottom: 14 }}>
                   <Info size={18} style={{ flexShrink: 0 }} />
                   <span>
-                    Metode analisis telah diubah. Klik <strong>Temukan Produk Pelengkap</strong>{" "}
-                    untuk mendapatkan hasil terbaru sesuai metode pilihan.
+                    Metode analisis atau isi keranjang telah berubah. Klik{" "}
+                    <strong>Temukan Produk Pelengkap</strong> untuk melihat hasil terbaru.
                   </span>
                 </div>
               )}
 
-              {!singleBusy && !singleRes && (
+              {!cartBusy && !cartRes && (
                 <div className="glassCard">
-                  <h3 style={{ marginBottom: 6 }}>Siap Mencari Produk Pelengkap</h3>
+                  <h3 style={{ marginBottom: 6 }}>Hasil Analisis Keranjang</h3>
                   <p style={{ fontSize: "0.9rem", color: "var(--muted-cocoa)" }}>
                     Pilih satu atau beberapa produk di sebelah kiri, lalu klik{" "}
-                    <strong>Temukan Produk Pelengkap</strong>. Hasil akan menjelaskan produk yang
-                    disarankan, dasar perhitungannya, artinya dalam bahasa sederhana, dan peluang
-                    bisnis yang bisa dicoba.
+                    <strong>Temukan Produk Pelengkap</strong> untuk melihat produk rekomendasi,
+                    alasannya, metrik pendukung, dan ide penawaran.
                   </p>
                 </div>
               )}
 
-              {!singleBusy && singleRes && (
+              {!cartBusy && cartRes && (
                 <ResultReveal>
-                  {singleRes.status === "no_match" ? (
+                  {cartRes.status === "no_match" ? (
                     <div className="glassCard">
                       <div className="alertBox alertInfo">
                         <Info size={20} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -955,19 +2154,20 @@ function AssociationInner() {
                             Belum Ada Rekomendasi
                           </strong>
                           <p style={{ fontSize: "0.9rem" }}>
-                            {singleRes.reason ||
+                            {cartRes.reason ||
                               "Belum ditemukan pola pembelian yang dapat digunakan untuk merekomendasikan produk tambahan pada keranjang ini."}
                           </p>
-                          {singleRes.reason_code === "CRITERIA_NOT_MET" && (
+                          {cartRes.reason_code === "CRITERIA_NOT_MET" && (
                             <p style={{ fontSize: "0.84rem", marginTop: 8 }}>
-                              Anda tetap dapat melihat hubungan netral maupun negatif pada tab{" "}
+                              Anda tetap dapat melihat hubungan kebiasaan umum maupun lebih jarang
+                              pada bagian{" "}
                               <button
                                 type="button"
                                 className="btnGhost"
                                 style={{ padding: "0 6px", minHeight: 28, display: "inline" }}
                                 onClick={() => router.push("/association?tab=patterns")}
                               >
-                                Pola Pembelian Produk
+                                Jelajahi Pola Pembelian Produk
                               </button>
                               .
                             </p>
@@ -977,7 +2177,6 @@ function AssociationInner() {
                     </div>
                   ) : (
                     <div style={{ display: "grid", gap: 16 }}>
-                      {/* A. Status hasil analisis */}
                       <div className="alertBox alertSuccess">
                         <CheckCircle2 size={19} style={{ flexShrink: 0, marginTop: 2 }} />
                         <div>
@@ -986,14 +2185,13 @@ function AssociationInner() {
                             pelanggan.
                           </strong>
                           <p style={{ fontSize: "0.84rem", marginTop: 2 }}>
-                            Keranjang: {singleRes.input_products.join(", ")} • Produk yang sudah ada
-                            di keranjang tidak ditawarkan kembali.
+                            Keranjang: {cartRes.input_products.join(", ")} • Produk yang sudah ada
+                            di keranjang tidak direkomendasikan ulang.
                           </p>
                         </div>
                       </div>
 
-                      {/* B–E. Kartu rekomendasi per produk */}
-                      {singleRes.recommendations.map((rec) => {
+                      {cartRes.recommendations.map((rec) => {
                         const groups = rec.supporting_rules || [];
                         return (
                           <article key={rec.product} className="glassCard">
@@ -1015,7 +2213,7 @@ function AssociationInner() {
                                     display: "block",
                                   }}
                                 >
-                                  Produk Pelengkap yang Disarankan
+                                  Produk Pelengkap yang Direkomendasikan
                                 </span>
                                 <h3 style={{ fontSize: "1.3rem" }}>{rec.product}</h3>
                               </div>
@@ -1030,12 +2228,11 @@ function AssociationInner() {
                                   </span>
                                 ))}
                                 <span className="badge badgeSuccess">
-                                  {rec.lift_relation_label || "Hubungan pembelian positif"}
+                                  {relationUiLabel(rec.lift_relation || "positive")}
                                 </span>
                               </div>
                             </div>
 
-                            {/* Aturan pendukung terpisah tanpa menjumlahkan Confidence */}
                             <div style={{ marginTop: 14 }}>
                               <div
                                 style={{
@@ -1052,7 +2249,8 @@ function AssociationInner() {
                                   ? groups
                                   : [
                                       {
-                                        antecedent: rec.evidence[0]?.antecedent || singleRes.input_products,
+                                        antecedent:
+                                          rec.evidence[0]?.antecedent || cartRes.input_products,
                                         consequent: [rec.product],
                                         algorithms: rec.algorithms,
                                         by_algorithm: {},
@@ -1080,7 +2278,9 @@ function AssociationInner() {
                                         Produk yang Dibeli: {g.antecedent.join(" + ")} →{" "}
                                         {rec.product}
                                       </strong>
-                                      <span style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)" }}>
+                                      <span
+                                        style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)" }}
+                                      >
                                         {g.algorithms.map((a) => algLabel(a)).join(" & ")}
                                       </span>
                                     </div>
@@ -1095,42 +2295,44 @@ function AssociationInner() {
                                         <span className="metricCellLabel">
                                           Persentase Pembelian Pasangan
                                         </span>
-                                        <span className="metricCellVal">{fmtPct1(g.confidence)}</span>
+                                        <span className="metricCellVal">
+                                          {fmtPct1(g.confidence)}
+                                        </span>
                                       </div>
                                       <div className="metricCell">
-                                        <span className="metricCellLabel">Hubungan Pembelian</span>
+                                        <span className="metricCellLabel">Kekuatan Hubungan</span>
                                         <span className="metricCellVal">{fmtLift(g.lift)}</span>
                                       </div>
                                     </div>
-                                    {!g.metrics_identical && Object.keys(g.by_algorithm).length > 1 && (
-                                      <p
-                                        style={{
-                                          fontSize: "0.82rem",
-                                          color: "var(--muted-cocoa)",
-                                          marginTop: 6,
-                                        }}
-                                      >
-                                        Perbandingan metode:{" "}
-                                        {g.algorithms
-                                          .map(
-                                            (aid) =>
-                                              `${algLabel(aid)} (Support ${fmtPct2(
-                                                g.by_algorithm[aid]?.support
-                                              )}, Confidence ${fmtPct1(
-                                                g.by_algorithm[aid]?.confidence
-                                              )}, Lift ${fmtLift(g.by_algorithm[aid]?.lift)})`
-                                          )
-                                          .join(" · ")}
-                                      </p>
-                                    )}
+                                    {!g.metrics_identical &&
+                                      Object.keys(g.by_algorithm).length > 1 && (
+                                        <p
+                                          style={{
+                                            fontSize: "0.82rem",
+                                            color: "var(--muted-cocoa)",
+                                            marginTop: 6,
+                                          }}
+                                        >
+                                          Perbandingan metode:{" "}
+                                          {g.algorithms
+                                            .map(
+                                              (aid) =>
+                                                `${algLabel(aid)} (Support ${fmtPct2(
+                                                  g.by_algorithm[aid]?.support
+                                                )}, Confidence ${fmtPct1(
+                                                  g.by_algorithm[aid]?.confidence
+                                                )}, Lift ${fmtLift(g.by_algorithm[aid]?.lift)})`
+                                            )
+                                            .join(" · ")}
+                                        </p>
+                                      )}
                                   </div>
                                 ))}
                               </div>
                             </div>
 
-                            {/* C. Apa arti hasil ini? */}
                             <div style={{ marginTop: 14 }}>
-                              <h4 style={{ marginBottom: 4 }}>Apa arti hasil ini?</h4>
+                              <h4 style={{ marginBottom: 4 }}>Alasan Produk Direkomendasikan</h4>
                               {groups.length > 1 ? (
                                 <ul
                                   style={{
@@ -1153,20 +2355,24 @@ function AssociationInner() {
                               )}
                             </div>
 
-                            {/* D. Peluang bisnis */}
                             <div className="insetBlock" style={{ marginTop: 14 }}>
-                              <h4 style={{ marginBottom: 4 }}>Peluang bisnis</h4>
+                              <h4 style={{ marginBottom: 4 }}>Ide Penawaran kepada Pelanggan</h4>
                               <p style={{ fontSize: "0.88rem", color: "var(--espresso-ink)" }}>
                                 {rec.business_opportunity ||
                                   `Pertimbangkan menawarkan ${rec.product} sebagai pelengkap sesuai ketersediaan stok.`}
                               </p>
-                              <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginTop: 6 }}>
-                                Rekomendasi bersifat pendukung keputusan berdasarkan pola historis,
-                                bukan jaminan pelanggan pasti membeli atau kenaikan keuntungan.
+                              <p
+                                style={{
+                                  fontSize: "0.82rem",
+                                  color: "var(--muted-cocoa)",
+                                  marginTop: 6,
+                                }}
+                              >
+                                Saran bersifat pendukung keputusan dari pola historis, bukan jaminan
+                                pelanggan pasti membeli atau kenaikan penjualan.
                               </p>
                             </div>
 
-                            {/* E. Detail teknis analisis */}
                             <details
                               style={{
                                 marginTop: 14,
@@ -1224,620 +2430,31 @@ function AssociationInner() {
       )}
 
       {/* ===================================================================== */}
-      {/* SUBMENU 2: POLA PEMBELIAN PRODUK (patterns)                           */}
-      {/* ===================================================================== */}
-      {tab === "patterns" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div>
-            <h2>Jelajahi Pola Pembelian Produk</h2>
-            <p className="pageLead" style={{ marginTop: 6 }}>
-              Temukan produk yang memiliki hubungan pembelian dan pelajari kebiasaan pelanggan dalam
-              membeli beberapa produk secara bersamaan.
-            </p>
-          </div>
-
-          {/* Filter utama yang disederhanakan (3.1 & 3.2) */}
-          <div className="glassCard">
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 8,
-                marginBottom: 8,
-              }}
-              role="group"
-              aria-label="Filter kategori hubungan pembelian"
-            >
-              {(
-                [
-                  ["all", "Semua Pola", "Menampilkan seluruh aturan hubungan (Lift berapa pun)"],
-                  [
-                    "positive",
-                    "Lebih Sering dari Biasanya",
-                    "Lift > 1: produk pasangan lebih sering dibeli bersama dibandingkan kebiasaan pembelian umumnya",
-                  ],
-                  [
-                    "neutral",
-                    "Sesuai Kebiasaan Umum",
-                    "Lift = 1: muncul bersama sesuai kebiasaan pembelian masing-masing produk",
-                  ],
-                  [
-                    "negative",
-                    "Lebih Jarang dari Biasanya",
-                    "Lift < 1: muncul bersama lebih jarang dibandingkan kebiasaan pembelian umumnya",
-                  ],
-                ] as Array<[LiftRelationFilter, string, string]>
-              ).map(([rel, label, tip]) => (
-                <button
-                  key={rel}
-                  type="button"
-                  title={tip}
-                  className={`tabPill ${liftRelation === rel ? "tabPillActive" : ""}`}
-                  onClick={() => {
-                    setLiftRelation(rel);
-                    if (rel !== "positive") setMinLiftInput("0");
-                    else setMinLiftInput("1");
-                    setSelectedPatternDetail(null);
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <p style={{ fontSize: "0.82rem", color: "var(--muted-cocoa)", marginBottom: 14 }}>
-              Kategori dibandingkan dengan kebiasaan pembelian umum produk pasangan (bukan sekadar
-              jumlah transaksi): <strong>Lebih Sering dari Biasanya</strong> (Lift &gt; 1),{" "}
-              <strong>Sesuai Kebiasaan Umum</strong> (Lift = 1),{" "}
-              <strong>Lebih Jarang dari Biasanya</strong> (Lift &lt; 1).
-            </p>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: 12,
-                alignItems: "end",
-              }}
-            >
-              <div>
-                <label className="fieldLabel" htmlFor="pat-search">
-                  Cari nama produk (awal atau pasangan)
-                </label>
-                <div style={{ position: "relative" }}>
-                  <Search
-                    size={16}
-                    style={{
-                      position: "absolute",
-                      left: 12,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      color: "var(--muted-cocoa)",
-                    }}
-                  />
-                  <input
-                    id="pat-search"
-                    type="search"
-                    className="inputControl"
-                    style={{ paddingLeft: 36 }}
-                    placeholder="Contoh: Toast, Coffee, Cake…"
-                    value={patternSearch}
-                    onChange={(e) => setPatternSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="fieldLabel" htmlFor="pat-sort">
-                  Urutkan hasil berdasarkan
-                </label>
-                <select
-                  id="pat-sort"
-                  className="inputControl"
-                  value={patternSort}
-                  onChange={(e) =>
-                    setPatternSort(
-                      e.target.value as "confidence_desc" | "lift_desc" | "support_desc"
-                    )
-                  }
-                >
-                  <option value="confidence_desc">Persentase Pembelian Pasangan (Confidence)</option>
-                  <option value="support_desc">Frekuensi Dibeli Bersama (Support)</option>
-                  <option value="lift_desc">Nilai Lift (Lift)</option>
-                </select>
-              </div>
-
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btnSecondary"
-                  onClick={() => {
-                    setPatternSearch("");
-                    setPatternAntecedentFilter([]);
-                    setLiftRelation("positive");
-                    setPatternSort("confidence_desc");
-                    setMinSupPct("1");
-                    setMinConfPct("30");
-                    setMinLiftInput("1");
-                    setMatchMode("subset");
-                    setSelectedPatternDetail(null);
-                  }}
-                >
-                  Reset Filter
-                </button>
-              </div>
-            </div>
-
-            {/* Accordion Pengaturan Analisis Lanjutan (termasuk filter produk spesifik akademik) */}
-            <details
-              style={{
-                marginTop: 14,
-                paddingTop: 12,
-                borderTop: "1px solid var(--hairline-cocoa)",
-              }}
-            >
-              <summary
-                style={{
-                  cursor: "pointer",
-                  fontSize: "0.86rem",
-                  fontWeight: 600,
-                  color: "var(--espresso-ink)",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <ChevronDown size={15} /> Pengaturan Analisis Lanjutan
-              </summary>
-
-              <div style={{ marginTop: 12, display: "grid", gap: 14 }}>
-                <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
-                  {config?.mining_floors?.note ||
-                    "Pengaturan di sini menyaring aturan hasil mining yang sudah tersedia pada model (batas mining awal Support 1% dan Confidence 30%), tidak melatih ulang model."}
-                </p>
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
-                    gap: 12,
-                  }}
-                >
-                  <div>
-                    <label className="fieldLabel" htmlFor="adv-sup">
-                      Minimum Support (%)
-                    </label>
-                    <input
-                      id="adv-sup"
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.5"
-                      className="inputControl"
-                      value={minSupPct}
-                      onChange={(e) => setMinSupPct(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="fieldLabel" htmlFor="adv-conf">
-                      Minimum Confidence (%)
-                    </label>
-                    <input
-                      id="adv-conf"
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="1"
-                      className="inputControl"
-                      value={minConfPct}
-                      onChange={(e) => setMinConfPct(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="fieldLabel" htmlFor="adv-lift">
-                      Minimum Lift
-                    </label>
-                    <input
-                      id="adv-lift"
-                      type="number"
-                      min={0}
-                      step="0.1"
-                      className="inputControl"
-                      value={minLiftInput}
-                      onChange={(e) => setMinLiftInput(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="fieldLabel" htmlFor="adv-match">
-                      Cara pencocokan produk awal
-                    </label>
-                    <select
-                      id="adv-match"
-                      className="inputControl"
-                      value={matchMode}
-                      onChange={(e) => setMatchMode(e.target.value as "subset" | "exact")}
-                    >
-                      <option value="subset">Termasuk produk pilihan</option>
-                      <option value="exact">Harus sama persis</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="fieldLabel">
-                    Saring Produk Awal Spesifik (Antecedent — opsional)
-                  </label>
-                  <ProductPicker
-                    purpose="association"
-                    selected={patternAntecedentFilter}
-                    onChange={setPatternAntecedentFilter}
-                    placeholder="Cari nama produk awal..."
-                    enableEnhancedCatalog
-                  />
-                </div>
-              </div>
-            </details>
-          </div>
-
-          {rulesErr && (
-            <div className="alertBox alertError" role="alert">
-              <XCircle size={18} />
-              <span>{rulesErr}</span>
-            </div>
-          )}
-
-          {rulesLoading && !rulesData && (
-            <div className="skeleton" style={{ height: 220 }} />
-          )}
-
-          {rulesData && (
-            <>
-              {/* Ringkasan hasil filter dinamis */}
-              <div className="gridKpi">
-                <div className="statCard">
-                  <span className="metricCellLabel">Pola pembelian unik ditemukan</span>
-                  <div className="statValue">{fmtInt(rulesSummary.unique_patterns)}</div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">Lebih sering dari biasanya</span>
-                  <div className="statValue">{fmtInt(rulesSummary.positive_count)}</div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">Sesuai kebiasaan / lebih jarang</span>
-                  <div className="statValue">
-                    {fmtInt(rulesSummary.neutral_or_negative_count)}
-                  </div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">
-                    {patternSort === "support_desc"
-                      ? "Frekuensi Dibeli Bersama Tertinggi"
-                      : patternSort === "lift_desc"
-                        ? "Nilai Lift Tertinggi"
-                        : "Persentase Pembelian Pasangan Tertinggi"}
-                  </span>
-                  <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginTop: 4 }}>
-                    {rulesSummary.top_pattern
-                      ? patternSort === "support_desc"
-                        ? `${rulesSummary.top_pattern.pair_key} (${fmtPct2(
-                            rulesSummary.top_pattern.support
-                          )})`
-                        : patternSort === "lift_desc"
-                          ? `${rulesSummary.top_pattern.pair_key} (${fmtLift(
-                              rulesSummary.top_pattern.lift
-                            )})`
-                          : `${rulesSummary.top_pattern.pair_key} (${fmtPct1(
-                              rulesSummary.top_pattern.confidence
-                            )})`
-                      : "Tidak ada"}
-                  </div>
-                </div>
-              </div>
-
-              {/* Visualisasi */}
-              {filteredGroupedRules.length > 0 && (
-                <div className="gridTwo">
-                  <div className="chartCard">
-                    <h3 style={{ marginBottom: 4 }}>
-                      Persentase Pembelian Produk Pasangan (Confidence)
-                    </h3>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
-                      Menunjukkan berapa persen transaksi produk awal yang juga disertai produk
-                      pasangan.
-                    </p>
-                    <div className="chartBox" style={{ height: 270 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={patternTopChartData}
-                          layout="vertical"
-                          margin={{ top: 6, right: 18, left: 10, bottom: 4 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
-                          <XAxis
-                            type="number"
-                            domain={[0, 100]}
-                            tick={{ fill: "#2B211D", fontSize: 12 }}
-                            tickFormatter={(v) => `${v}%`}
-                          />
-                          <YAxis
-                            type="category"
-                            dataKey="shortName"
-                            width={140}
-                            tick={{ fill: "#2B211D", fontSize: 12 }}
-                          />
-                          <Tooltip
-                            formatter={(_val: number, _n, item) => [
-                              `${fmtPct1(item?.payload?.confidenceRatio)} pembeli ${item?.payload?.antecedent} juga membeli ${item?.payload?.consequent} (Lift ${fmtLift(item?.payload?.liftRaw)})`,
-                              "Confidence",
-                            ]}
-                          />
-                          <Bar dataKey="confidencePct" radius={[0, 8, 8, 0]} maxBarSize={24}>
-                            {patternTopChartData.map((entry, idx) => (
-                              <Cell key={idx} fill={entry.color} />
-                            ))}
-                          </Bar>
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-
-                  <div className="chartCard">
-                    <h3 style={{ marginBottom: 4 }}>Distribusi Kategori Hubungan Pembelian</h3>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 10 }}>
-                      Perbandingan kategori hubungan pembelian (Lift &gt; 1, Lift = 1, dan Lift &lt;
-                      1) dari filter saat ini.
-                    </p>
-                    <div className="chartBox" style={{ height: 270 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={patternDistributionData}
-                          margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
-                          <XAxis dataKey="name" tick={{ fill: "#2B211D", fontSize: 12 }} />
-                          <YAxis tick={{ fill: "#2B211D", fontSize: 12 }} allowDecimals={false} />
-                          <Tooltip
-                            formatter={(val: number) => [`${fmtInt(val)} pola unik`, "Jumlah"]}
-                          />
-                          <Bar dataKey="jumlah" radius={[10, 10, 0, 0]} maxBarSize={72}>
-                            {patternDistributionData.map((entry, idx) => (
-                              <Cell key={idx} fill={entry.color} />
-                            ))}
-                          </Bar>
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Detail panel apabila pengguna membuka Lihat Detail */}
-              {selectedPatternDetail && (
-                <div className="glassCard" role="region" aria-label="Detail Pola Pembelian">
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                      marginBottom: 10,
-                    }}
-                  >
-                    <h3>
-                      Detail Pola: {selectedPatternDetail.antecedent.join(" + ")} →{" "}
-                      {selectedPatternDetail.consequent.join(" + ")}
-                    </h3>
-                    <button
-                      type="button"
-                      className="btnSecondary"
-                      style={{ minHeight: 36, padding: "0 14px" }}
-                      onClick={() => setSelectedPatternDetail(null)}
-                    >
-                      Tutup Detail
-                    </button>
-                  </div>
-
-                  <div className="metricStrip">
-                    <div className="metricCell">
-                      <span className="metricCellLabel">Frekuensi Dibeli Bersama (Support)</span>
-                      <span className="metricCellVal">{fmtPct2(selectedPatternDetail.support)}</span>
-                    </div>
-                    <div className="metricCell">
-                      <span className="metricCellLabel">
-                        Persentase Pembelian Pasangan (Confidence)
-                      </span>
-                      <span className="metricCellVal">
-                        {fmtPct1(selectedPatternDetail.confidence)}
-                      </span>
-                    </div>
-                    <div className="metricCell">
-                      <span className="metricCellLabel">Hubungan Pembelian (Lift)</span>
-                      <span className="metricCellVal">{fmtLift(selectedPatternDetail.lift)}</span>
-                    </div>
-                  </div>
-
-                  <div style={{ marginTop: 14, display: "grid", gap: 10 }}>
-                    <div>
-                      <h4 style={{ marginBottom: 4 }}>Interpretasi Bahasa Sederhana</h4>
-                      <p style={{ fontSize: "0.9rem", color: "var(--prose-roast)" }}>
-                        {selectedPatternDetail.meaning}
-                      </p>
-                    </div>
-                    <div>
-                      <h4 style={{ marginBottom: 4 }}>Alasan Kategori Hubungan</h4>
-                      <p style={{ fontSize: "0.88rem", color: "var(--prose-roast)" }}>
-                        <strong>{selectedPatternDetail.lift_relation_label}:</strong>{" "}
-                        {selectedPatternDetail.lift_relation_reason}
-                      </p>
-                    </div>
-                    <div>
-                      <h4 style={{ marginBottom: 4 }}>Perbandingan Metode Analisis</h4>
-                      <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)" }}>
-                        {selectedPatternDetail.algorithms
-                          .map((aid) => {
-                            const m = selectedPatternDetail.by_algorithm[aid];
-                            return `${algLabel(aid)}: Support ${fmtPct2(
-                              m?.support
-                            )}, Confidence ${fmtPct1(m?.confidence)}, Lift ${fmtLift(m?.lift)}`;
-                          })
-                          .join(" · ")}
-                      </p>
-                    </div>
-                    <div className="insetBlock">
-                      <h4 style={{ marginBottom: 4 }}>
-                        {selectedPatternDetail.can_recommend
-                          ? "Saran Pemanfaatan"
-                          : "Catatan Keterbatasan"}
-                      </h4>
-                      <p style={{ fontSize: "0.88rem", color: "var(--espresso-ink)" }}>
-                        {selectedPatternDetail.opportunity}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Tabel hasil */}
-              <div className="glassCard">
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 10,
-                    marginBottom: 14,
-                  }}
-                >
-                  <div>
-                    <h3>Daftar Pola Hubungan Produk ({fmtInt(filteredGroupedRules.length)} pola)</h3>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
-                      Aturan yang sama dari ECLAT dan FP-Growth digabung menjadi satu baris untuk
-                      mencegah duplikasi tampilan.
-                    </p>
-                  </div>
-                  {filteredGroupedRules.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btnDownload"
-                        onClick={() => void downloadExport("rules", "csv", ruleExportRows())}
-                      >
-                        <Download size={16} /> Unduh CSV
-                      </button>
-                      <button
-                        type="button"
-                        className="btnSecondary"
-                        onClick={() => void downloadExport("rules", "xlsx", ruleExportRows())}
-                      >
-                        <Download size={16} /> Unduh Excel
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="tablePlain">
-                  <table className="dataTable">
-                    <thead>
-                      <tr>
-                        <th>Produk yang Dibeli</th>
-                        <th>Produk Pasangan</th>
-                        <th className="numCell">Frekuensi Dibeli Bersama</th>
-                        <th className="numCell">Persentase Pembelian Pasangan</th>
-                        <th>Hubungan Pembelian</th>
-                        <th>Metode</th>
-                        <th>Detail</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredGroupedRules.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} style={{ textAlign: "center", padding: 26 }}>
-                            Belum ditemukan pola pembelian dengan kategori hubungan dan pengaturan
-                            filter ini. Tidak ada aturan baru yang dibuat secara otomatis.
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredGroupedRules.map((r) => (
-                          <tr key={r.pair_key}>
-                            <td>
-                              <strong>{r.antecedent.join(" + ")}</strong>
-                            </td>
-                            <td>{r.consequent.join(" + ")}</td>
-                            <td className="numCell">{fmtPct2(r.support)}</td>
-                            <td className="numCell">{fmtPct1(r.confidence)}</td>
-                            <td>
-                              <span
-                                className={
-                                  r.lift_relation === "positive"
-                                    ? "badge badgeSuccess"
-                                    : r.lift_relation === "neutral"
-                                      ? "badge badgeNeutral"
-                                      : "badge badgeError"
-                                }
-                                title={r.lift_relation_label}
-                              >
-                                {fmtLift(r.lift)} · {relationUiLabel(r.lift_relation)}
-                              </span>
-                            </td>
-                            <td>
-                              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                                {r.algorithms.map((a) => (
-                                  <span key={a} className="badge badgeNeutral">
-                                    {algLabel(a)}
-                                  </span>
-                                ))}
-                              </div>
-                            </td>
-                            <td>
-                              <button
-                                type="button"
-                                className="btnGhost"
-                                style={{ minHeight: 34, padding: "0 10px", fontSize: "0.82rem" }}
-                                onClick={() => setSelectedPatternDetail(r)}
-                              >
-                                Lihat Detail
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* ===================================================================== */}
       {/* SUBMENU 3: ANALISIS BANYAK TRANSAKSI (batch)                          */}
       {/* ===================================================================== */}
       {tab === "batch" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           <div>
-            <h2>Temukan Rekomendasi dari Catatan Penjualan</h2>
+            <h2>Analisis Banyak Transaksi</h2>
             <p className="pageLead" style={{ marginTop: 6 }}>
               Unggah catatan transaksi penjualan untuk mengetahui produk tambahan yang dapat
-              direkomendasikan pada setiap transaksi menggunakan aturan yang sudah tersedia.
+              direkomendasikan pada setiap struk menggunakan aturan yang sudah tersedia.
             </p>
           </div>
 
-          {/* Upload & tahapan */}
           <div className="glassCard">
             <h3 style={{ marginBottom: 8 }}>Alur Analisis Catatan Penjualan</h3>
             <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)", marginBottom: 14 }}>
-              1. Unduh format catatan penjualan → 2. Isi data transaksi → 3. Unggah file → 4.
-              Periksa pratinjau data → 5. Jalankan analisis → 6. Lihat hasil &amp; kesimpulan → 7.
-              Unduh laporan hasil.
+              1. Unduh template CSV atau Excel → 2. Isi catatan transaksi → 3. Unggah file → 4.
+              Periksa pratinjau dan validasi → 5. Pilih metode analisis → 6. Jalankan analisis → 7.
+              Periksa hasil dan unduh laporan.
             </p>
 
-            <div className="insetBlock" style={{ marginBottom: 14, fontSize: "0.86rem" }}>
+            <div className="insetBlock" style={{ marginBottom: 14, fontSize: "0.86rem", maxWidth: "72ch" }}>
               <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginBottom: 4 }}>
                 Ketentuan Format File &amp; Cakupan Katalog
               </div>
-              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4, textWrap: "pretty" }}>
                 <li>
                   Kolom wajib: <code>transaction_id</code> (teks/string termasuk nol di depan seperti{" "}
                   <code>00101</code>) dan <code>products</code> (dipisah tanda koma atau titik
@@ -1845,9 +2462,8 @@ function AssociationInner() {
                 </li>
                 <li>
                   Analisis Rekomendasi Produk menggunakan pola hubungan antarproduk yang telah
-                  dipelajari dari 93 produk The Bread Basket. Oleh karena itu, rekomendasi hanya
-                  dapat diberikan untuk produk dan kombinasi yang dikenali oleh model; produk baru
-                  di luar katalog ditandai saat pratinjau.
+                  dipelajari dari 93 produk The Bread Basket. Produk di luar katalog ditandai
+                  pada tabel&nbsp;pratinjau.
                 </li>
                 <li>
                   Batas ukuran file: maksimal 10 MB atau 20.000 baris transaksi. Analisis memakai
@@ -1886,7 +2502,9 @@ function AssociationInner() {
             >
               <Upload size={22} color="var(--teal-deep)" />
               <strong style={{ color: "var(--espresso-ink)" }}>
-                {file ? `File terpilih: ${file.name} (klik untuk ganti file)` : "Pilih file CSV atau Excel (.xlsx)"}
+                {file
+                  ? `File terpilih: ${file.name} (klik untuk ganti file)`
+                  : "Pilih file CSV atau Excel (.xlsx)"}
               </strong>
               <span style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
                 Contoh isi: 00101,&quot;Toast, Cake&quot;
@@ -1933,7 +2551,7 @@ function AssociationInner() {
                 <div>
                   <h3>Pratinjau Data: {file?.name}</h3>
                   <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
-                    Kriteria aktif: hubungan positif (Lift &gt; 1), Min. Support{" "}
+                    Kriteria aktif: lebih sering dari biasanya (Lift &gt; 1), Min. Support{" "}
                     {fmtPct1(preview.effective_criteria?.min_support ?? 0.01)}, Min. Confidence{" "}
                     {fmtPct1(preview.effective_criteria?.min_confidence ?? 0.3)}.
                   </p>
@@ -1952,7 +2570,10 @@ function AssociationInner() {
                 <div className="insetBlock">
                   <span className="metricCellLabel">Transaksi valid</span>
                   <span className="metricCellVal">
-                    {fmtInt(preview.summary.valid_baskets ?? (preview.ready ? preview.summary.total_baskets : 0))}
+                    {fmtInt(
+                      preview.summary.valid_baskets ??
+                        (preview.ready ? preview.summary.total_baskets : 0)
+                    )}
                   </span>
                 </div>
                 <div className="insetBlock">
@@ -1966,7 +2587,10 @@ function AssociationInner() {
               </div>
 
               {preview.errors.length > 0 && (
-                <div className="alertBox alertError" style={{ flexDirection: "column", marginBottom: 12 }}>
+                <div
+                  className="alertBox alertError"
+                  style={{ flexDirection: "column", marginBottom: 12 }}
+                >
                   <strong>Kesalahan yang memblokir analisis:</strong>
                   <ul style={{ margin: 0, paddingLeft: 18 }}>
                     {preview.errors.map((e, i) => (
@@ -1979,7 +2603,10 @@ function AssociationInner() {
               )}
 
               {preview.warnings.length > 0 && (
-                <div className="alertBox alertWarning" style={{ flexDirection: "column", marginBottom: 12 }}>
+                <div
+                  className="alertBox alertWarning"
+                  style={{ flexDirection: "column", marginBottom: 12 }}
+                >
                   <strong>Catatan validasi produk:</strong>
                   <ul style={{ margin: 0, paddingLeft: 18 }}>
                     {preview.warnings.slice(0, 12).map((w, i) => (
@@ -2044,7 +2671,6 @@ function AssociationInner() {
           {batchRes && (
             <ResultReveal>
               <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-                {/* A. Ringkasan hasil + ekspor */}
                 <div className="glassCard">
                   <div
                     style={{
@@ -2059,8 +2685,8 @@ function AssociationInner() {
                     <div>
                       <h3>Ringkasan Hasil Analisis Batch</h3>
                       <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
-                        Dihitung berdasarkan aturan positif aktif tanpa penghitungan ganda lintas
-                        metode.
+                        Dihitung berdasarkan aturan hubungan positif aktif tanpa penghitungan ganda
+                        lintas metode.
                       </p>
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -2084,7 +2710,9 @@ function AssociationInner() {
                   <div className="gridKpi">
                     <div className="insetBlock">
                       <span className="metricCellLabel">Total transaksi diproses</span>
-                      <span className="metricCellVal">{fmtInt(batchRes.summary.total_baskets)}</span>
+                      <span className="metricCellVal">
+                        {fmtInt(batchRes.summary.total_baskets)}
+                      </span>
                     </div>
                     <div className="insetBlock">
                       <span className="metricCellLabel">Dengan rekomendasi</span>
@@ -2105,7 +2733,6 @@ function AssociationInner() {
                     </div>
                   </div>
 
-                  {/* C & D. Temuan utama & Peluang bisnis */}
                   <div className="gridTwo" style={{ marginTop: 16 }}>
                     <div className="insetBlock">
                       <h4 style={{ marginBottom: 4 }}>Temuan Utama</h4>
@@ -2126,7 +2753,6 @@ function AssociationInner() {
                   </div>
                 </div>
 
-                {/* B. Visualisasi Recharts */}
                 <div className="gridTwo">
                   <div className="chartCard">
                     <h4 style={{ marginBottom: 4 }}>Proporsi Transaksi dengan Rekomendasi</h4>
@@ -2208,7 +2834,6 @@ function AssociationInner() {
                   </div>
                 </div>
 
-                {/* E. Rincian hasil transaksi */}
                 <div className="glassCard">
                   <h3 style={{ marginBottom: 12 }}>Rincian Hasil Transaksi</h3>
                   <div className="tablePlain">
@@ -2255,7 +2880,9 @@ function AssociationInner() {
                               <td>
                                 <span
                                   className={
-                                    r.status === "matched" ? "badge badgeSuccess" : "badge badgeNeutral"
+                                    r.status === "matched"
+                                      ? "badge badgeSuccess"
+                                      : "badge badgeNeutral"
                                   }
                                 >
                                   {r.status === "matched"
@@ -2328,527 +2955,6 @@ function AssociationInner() {
                 </div>
               </div>
             </ResultReveal>
-          )}
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* SUBMENU 4: IDE PAKET & BUNDLING (bundles)                             */}
-      {/* ===================================================================== */}
-      {tab === "bundles" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div>
-            <h2>Temukan Ide Paket Penjualan</h2>
-            <p className="pageLead" style={{ marginTop: 6 }}>
-              Jelajahi kombinasi produk yang sering dibeli bersama untuk mendapatkan inspirasi dalam
-              menyusun paket penjualan berdasarkan riwayat transaksi.
-            </p>
-          </div>
-
-          <div className="alertBox alertInfo">
-            <Info size={19} style={{ flexShrink: 0, marginTop: 2 }} />
-            <div style={{ fontSize: "0.88rem" }}>
-              <p>
-                Popularitas paket menunjukkan seberapa sering beberapa produk ditemukan dalam satu
-                transaksi. Sementara itu, hubungan pembelian menunjukkan apakah produk tersebut
-                dibeli bersama lebih sering atau lebih jarang dibandingkan kebiasaan pembelian secara
-                umum.
-              </p>
-              <p style={{ marginTop: 6, fontWeight: 600 }}>
-                Kombinasi yang populer belum tentu memiliki hubungan pembelian yang positif. Gunakan
-                informasi ini sebagai bahan pertimbangan sebelum menentukan paket promosi.
-              </p>
-            </div>
-          </div>
-
-          {bundlesErr && (
-            <div className="alertBox alertError" role="alert">
-              <XCircle size={18} /> <span>{bundlesErr}</span>
-            </div>
-          )}
-
-          {/* Filter dan pengurutan */}
-          <div className="glassCard">
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 8,
-                marginBottom: 14,
-              }}
-              role="group"
-              aria-label="Filter ukuran paket"
-            >
-              <button
-                type="button"
-                className={`tabPill ${bundleSizeFilter === "all" ? "tabPillActive" : ""}`}
-                onClick={() => setBundleSizeFilter("all")}
-              >
-                Semua Kombinasi
-              </button>
-              {availableSizes.map((sz) => (
-                <button
-                  key={sz}
-                  type="button"
-                  className={`tabPill ${bundleSizeFilter === sz ? "tabPillActive" : ""}`}
-                  onClick={() => setBundleSizeFilter(sz as "2" | "3")}
-                >
-                  Paket {sz} Produk
-                </button>
-              ))}
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: 12,
-                alignItems: "end",
-              }}
-            >
-              <div>
-                <label className="fieldLabel" htmlFor="bnd-search">
-                  Cari nama produk dalam paket
-                </label>
-                <div style={{ position: "relative" }}>
-                  <Search
-                    size={16}
-                    style={{
-                      position: "absolute",
-                      left: 12,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      color: "var(--muted-cocoa)",
-                    }}
-                  />
-                  <input
-                    id="bnd-search"
-                    type="search"
-                    className="inputControl"
-                    style={{ paddingLeft: 36 }}
-                    placeholder="Contoh: Bread, Coffee, Pastry…"
-                    value={bundleSearch}
-                    onChange={(e) => setBundleSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="fieldLabel" htmlFor="bnd-sort">
-                  Urutkan paket
-                </label>
-                <select
-                  id="bnd-sort"
-                  className="inputControl"
-                  value={bundleSort}
-                  onChange={(e) =>
-                    setBundleSort(
-                      e.target.value as "support_desc" | "count_desc" | "size_desc"
-                    )
-                  }
-                >
-                  <option value="support_desc">Persentase Dibeli Bersama Tertinggi</option>
-                  <option value="count_desc">Jumlah Transaksi Terbanyak</option>
-                  <option value="size_desc">Jumlah Produk Terbanyak</option>
-                </select>
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  className="btnSecondary"
-                  onClick={() => {
-                    setBundleSizeFilter("all");
-                    setBundleSearch("");
-                    setBundleSort("support_desc");
-                    setSelectedBundleDetail(null);
-                  }}
-                >
-                  Reset Filter
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {bundlesLoading && !bundlesData && <div className="skeleton" style={{ height: 240 }} />}
-
-          {bundlesData && (
-            <>
-              {/* Ringkasan paket */}
-              <div className="gridKpi">
-                <div className="statCard">
-                  <span className="metricCellLabel">Total kombinasi paket</span>
-                  <div className="statValue">{fmtInt(filteredBundles.length)}</div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">Kombinasi 2 produk</span>
-                  <div className="statValue">{fmtInt(bundlesData.size_summary["2"] || 0)}</div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">Kombinasi 3 produk</span>
-                  <div className="statValue">{fmtInt(bundlesData.size_summary["3"] || 0)}</div>
-                </div>
-                <div className="statCard">
-                  <span className="metricCellLabel">Paling sering dibeli bersama</span>
-                  <div style={{ fontWeight: 700, color: "var(--espresso-ink)", marginTop: 4 }}>
-                    {filteredBundles[0]
-                      ? `${filteredBundles[0].items.join(" + ")} (${fmtPct2(
-                          filteredBundles[0].support
-                        )})`
-                      : "Tidak ada"}
-                  </div>
-                </div>
-              </div>
-
-              {/* Paket Unggulan */}
-              {filteredBundles.length > 0 && (
-                <div>
-                  <h3 style={{ marginBottom: 12 }}>Paket Unggulan</h3>
-                  <div className="gridTwo">
-                    {filteredBundles.slice(0, 4).map((b) => (
-                      <article key={b.items.join("|")} className="glassCard">
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            flexWrap: "wrap",
-                            gap: 8,
-                            marginBottom: 6,
-                          }}
-                        >
-                          <span className="badge badgeInfo">{b.size} jenis produk</span>
-                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                            {b.algorithms.map((a) => (
-                              <span key={a} className="badge badgeNeutral">
-                                {algLabel(a)}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <h4 style={{ fontSize: "1.08rem" }}>{b.items.join(" + ")}</h4>
-
-                        <div
-                          className="metricStrip"
-                          style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}
-                        >
-                          <div className="metricCell">
-                            <span className="metricCellLabel">Persentase dibeli bersama</span>
-                            <span className="metricCellVal">{fmtPct2(b.support)}</span>
-                          </div>
-                          <div className="metricCell">
-                            <span className="metricCellLabel">
-                              {b.count_is_estimated
-                                ? "Perkiraan jumlah transaksi"
-                                : "Jumlah transaksi historis"}
-                            </span>
-                            <span className="metricCellVal">
-                              {b.count != null
-                                ? `${b.count_is_estimated ? "≈ " : ""}${fmtInt(b.count)} struk`
-                                : "—"}
-                            </span>
-                          </div>
-                        </div>
-
-                        <p style={{ fontSize: "0.86rem", color: "var(--prose-roast)", marginTop: 12 }}>
-                          {b.interpretation}
-                        </p>
-
-                        {b.linked_rules && b.linked_rules.length > 0 ? (
-                          <div
-                            style={{
-                              marginTop: 10,
-                              fontSize: "0.82rem",
-                              color: "var(--prose-roast)",
-                            }}
-                          >
-                            {b.linked_rules.map((lr, idx) => (
-                              <div key={idx}>
-                                <strong>Aturan terkait:</strong> {lr.direction} · Support{" "}
-                                {fmtPct2(lr.support)} · Lift {fmtLift(lr.lift)} ({lr.ui_label})
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <p
-                            style={{
-                              marginTop: 10,
-                              fontSize: "0.82rem",
-                              color: "var(--muted-cocoa)",
-                            }}
-                          >
-                            Lift aturan asosiasi tidak tersedia untuk kombinasi ini pada ambang batas
-                            aktif.
-                          </p>
-                        )}
-
-                        <div className="insetBlock" style={{ marginTop: 12 }}>
-                          <div
-                            style={{
-                              fontSize: "0.84rem",
-                              fontWeight: 700,
-                              color: "var(--espresso-ink)",
-                              marginBottom: 2,
-                            }}
-                          >
-                            Ide pemanfaatan paket
-                          </div>
-                          <p style={{ fontSize: "0.84rem", color: "var(--prose-roast)" }}>
-                            {b.idea}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="btnGhost"
-                          style={{ marginTop: 10, paddingLeft: 0 }}
-                          onClick={() => setSelectedBundleDetail(b)}
-                        >
-                          Lihat Detail Kombinasi
-                        </button>
-                      </article>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedBundleDetail && (
-                <div className="glassCard" role="region" aria-label="Detail Kombinasi Paket">
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                      marginBottom: 10,
-                    }}
-                  >
-                    <h3>Detail Paket: {selectedBundleDetail.items.join(" + ")}</h3>
-                    <button
-                      type="button"
-                      className="btnSecondary"
-                      style={{ minHeight: 36, padding: "0 14px" }}
-                      onClick={() => setSelectedBundleDetail(null)}
-                    >
-                      Tutup Detail
-                    </button>
-                  </div>
-                  <p style={{ fontSize: "0.9rem", color: "var(--prose-roast)", marginBottom: 10 }}>
-                    {selectedBundleDetail.interpretation}
-                  </p>
-                  <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 12 }}>
-                    Rincian per metode:{" "}
-                    {selectedBundleDetail.algorithms
-                      .map((aid) => {
-                        const d = selectedBundleDetail.by_algorithm?.[aid];
-                        if (!d) return algLabel(aid);
-                        return `${algLabel(aid)} — Support ${fmtPct2(d.support)} (${
-                          d.count_is_estimated ? "estimasi ≈ " : "aktual "
-                        }${fmtInt(d.count)} dari ${fmtInt(d.total_transactions)} transaksi)`;
-                      })
-                      .join(" · ")}
-                  </p>
-                  {selectedBundleDetail.linked_rules &&
-                  selectedBundleDetail.linked_rules.length > 0 ? (
-                    <div className="insetBlock">
-                      <h4 style={{ marginBottom: 6 }}>Hubungan Pembelian (Aturan Asosiasi Terkait)</h4>
-                      <div style={{ display: "grid", gap: 6, fontSize: "0.86rem" }}>
-                        {selectedBundleDetail.linked_rules.map((lr, idx) => (
-                          <div key={idx}>
-                            <strong>{lr.direction}</strong> — {lr.ui_label} (Lift{" "}
-                            {fmtLift(lr.lift)}, Support {fmtPct2(lr.support)}, Confidence{" "}
-                            {fmtPct1(lr.confidence)}). {lr.meaning}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="insetBlock">
-                      <p style={{ fontSize: "0.86rem", color: "var(--muted-cocoa)" }}>
-                        Aturan asosiasi dan nilai Lift tidak tersedia untuk kombinasi ini pada
-                        ambang batas model aktif (hanya popularitas kemunculan bersama yang diukur).
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Visualisasi */}
-              {filteredBundles.length > 0 && (
-                <div className="gridTwo">
-                  <div className="chartCard">
-                    <h4 style={{ marginBottom: 4 }}>Kombinasi Paket Paling Populer</h4>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 8 }}>
-                      Persentase transaksi yang mengandung kombinasi produk ini secara bersamaan.
-                    </p>
-                    <div className="chartBox" style={{ height: 250 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={filteredBundles.slice(0, 8).map((b) => ({
-                            name: b.items.join(" + "),
-                            supportRatio: b.support,
-                            supportPct: Number((b.support * 100).toFixed(2)),
-                            count: b.count,
-                            estimated: b.count_is_estimated,
-                          }))}
-                          layout="vertical"
-                          margin={{ top: 6, right: 16, left: 10, bottom: 4 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
-                          <XAxis
-                            type="number"
-                            tick={{ fill: "#2B211D", fontSize: 12 }}
-                            tickFormatter={(v) => `${String(v).replace(".", ",")}%`}
-                          />
-                          <YAxis
-                            type="category"
-                            dataKey="name"
-                            width={145}
-                            tick={{ fill: "#2B211D", fontSize: 12 }}
-                          />
-                          <Tooltip
-                            formatter={(_val: number, _n, item) => [
-                              `${fmtPct2(item?.payload?.supportRatio)} transaksi (${
-                                item?.payload?.estimated ? "≈ " : ""
-                              }${fmtInt(item?.payload?.count)} struk)`,
-                              "Support",
-                            ]}
-                          />
-                          <Bar
-                            dataKey="supportPct"
-                            fill="#8A5A44"
-                            radius={[0, 8, 8, 0]}
-                            maxBarSize={24}
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-
-                  <div className="chartCard">
-                    <h4 style={{ marginBottom: 4 }}>Distribusi Jumlah Produk per Paket</h4>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)", marginBottom: 8 }}>
-                      Ragam ukuran kombinasi produk yang lolos Support minimal model.
-                    </p>
-                    <div className="chartBox" style={{ height: 250 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={bundleSizeChartData}
-                          margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(92, 64, 51, 0.12)" />
-                          <XAxis dataKey="name" tick={{ fill: "#2B211D", fontSize: 12 }} />
-                          <YAxis tick={{ fill: "#2B211D", fontSize: 12 }} allowDecimals={false} />
-                          <Tooltip
-                            formatter={(val: number) => [`${fmtInt(val)} kombinasi`, "Jumlah"]}
-                          />
-                          <Bar
-                            dataKey="jumlah"
-                            fill="#E79A2E"
-                            radius={[10, 10, 0, 0]}
-                            maxBarSize={76}
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Tabel seluruh kombinasi */}
-              <div className="glassCard">
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 10,
-                    marginBottom: 12,
-                  }}
-                >
-                  <div>
-                    <h3>Seluruh Kombinasi Paket ({fmtInt(filteredBundles.length)})</h3>
-                    <p style={{ fontSize: "0.84rem", color: "var(--muted-cocoa)" }}>
-                      Popularitas paket bukan jaminan keuntungan; tinjau harga pokok dan margin toko
-                      sebelum menentukan harga promo.
-                    </p>
-                  </div>
-                  {filteredBundles.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btnDownload"
-                        onClick={() => void downloadExport("bundles", "csv", bundleExportRows())}
-                      >
-                        <Download size={16} /> Unduh CSV
-                      </button>
-                      <button
-                        type="button"
-                        className="btnSecondary"
-                        onClick={() => void downloadExport("bundles", "xlsx", bundleExportRows())}
-                      >
-                        <Download size={16} /> Unduh Excel
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="tablePlain">
-                  <table className="dataTable">
-                    <thead>
-                      <tr>
-                        <th>Kombinasi Paket</th>
-                        <th className="numCell">Jumlah Produk</th>
-                        <th className="numCell">Frekuensi Dibeli Bersama</th>
-                        <th className="numCell">Jumlah Transaksi</th>
-                        <th>Metode</th>
-                        <th>Detail</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredBundles.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} style={{ textAlign: "center", padding: 26 }}>
-                            Belum ada kombinasi produk yang sesuai dengan pencarian saat ini.
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredBundles.map((b) => (
-                          <tr key={b.items.join("|")}>
-                            <td>
-                              <strong>{b.items.join(" + ")}</strong>
-                            </td>
-                            <td className="numCell">{b.size} produk</td>
-                            <td className="numCell">{fmtPct2(b.support)}</td>
-                            <td className="numCell">
-                              {b.count != null
-                                ? `${b.count_is_estimated ? "≈ " : ""}${fmtInt(b.count)} ${
-                                    b.count_is_estimated ? "(estimasi)" : "(aktual)"
-                                  }`
-                                : "—"}
-                            </td>
-                            <td>{b.algorithms.map((a) => algLabel(a)).join(", ")}</td>
-                            <td>
-                              <button
-                                type="button"
-                                className="btnGhost"
-                                style={{ minHeight: 34, padding: "0 10px", fontSize: "0.82rem" }}
-                                onClick={() => setSelectedBundleDetail(b)}
-                              >
-                                Detail
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
           )}
         </div>
       )}
